@@ -299,7 +299,7 @@ def test_promovarea_veche_e_refuzata_la_scriere_si_raportata(tmp_path, monkeypat
         return orig(index, query)
     es.count = count_
     eff = L.Effects(tmp_path, write=False)
-    rep = L.run(write=True, train=False, es=es, root=tmp_path, effects=eff, now=NOW, only=P.id)[0]
+    rep = L.run(write=True, train=True, es=es, root=tmp_path, effects=eff, now=NOW, only=P.id)[0]
     assert "conflict" in rep and rep["transitions"] == []
     m = M.load_manifest(tmp_path)
     assert M.find(m, P.id, h_act).state is ModelState.ACTIVE and M.find(m, P.id, h_sh).state is ModelState.RETIRED

@@ -536,6 +536,14 @@ def run_pipeline(es, p: PipelineConfig, *, now: datetime, root: Path, manifest: 
         regression_passed_for_shadow=bool(reg and reg.get("passed")),
         labels_changed_since_shadow=changed, shadow_hash_ok=sh_ok, thresholds=p.thresholds)
     ts = controller.step(inp)
+    if not train and not (active is not None and controller.demotion_reasons(inp)):
+        # Garda (rularea fara antrenare, la 5 minute) doar RETROGRADEAZA. Fara antrenare nu exista
+        # set de validare, deci `shadow_validation_now` e None si poarta "validarea de acum" nu se
+        # poate evalua: o activare blocata de rularea orara ar fi trecut la garda urmatoare.
+        # Promovarile (candidat -> umbra, umbra -> activ) raman ale rularii orare.
+        if ts:
+            report["guard_skipped_promotions"] = len(ts)
+        ts = []
     if plan is not None:
         plan.update(pipeline=p.id, upserts=upserts, transitions=ts,
                     keep_candidate=cand.model_hash if cand is not None else None, report=report)
