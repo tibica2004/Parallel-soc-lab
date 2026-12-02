@@ -475,11 +475,23 @@ def _checkpoint_seen(seen: BoundedSeen) -> None:
 # mai departe, deci alerta era pierduta definitiv, fara nicio urma in indici (contrar "esecul
 # escaladeaza, nu inchide"). Acum cursorul ramane la cea mai veche alerta nescrisa si cazul se
 # reia la ciclul urmator. Un caz care esueaza de RECORD_MAX_RETRIES ori in timp ce alte cazuri se
-# scriu (document "otravit", nu ES cazut) e abandonat cu paginarea omului, ca sa nu tina cursorul
-# pe loc la nesfarsit.
+# scriu (document "otravit", nu ES cazut) primeste intai un verdict MINIM scris de cod
+# (undetermined + escalate_human, doar referintele alertelor): asa ajunge in coada omului. Doar
+# daca nici acela nu se poate scrie cazul e abandonat, si numai dupa ce omul a fost paginat cu
+# adevarat (ori dupa RECORD_HARD_CAP incercari, ca un webhook cazut sa nu tina cursorul pe loc la
+# nesfarsit).
 RECORD_MAX_RETRIES = int(os.environ.get("RECORD_MAX_RETRIES", "3"))
+RECORD_HARD_CAP_FACTOR = 4      # plafonul dur = RECORD_MAX_RETRIES x atat
 _RECORD_RETRIES: collections.OrderedDict[str, int] = collections.OrderedDict()
 _RECORD_RETRIES_MAX = 1000
+# Cicluri la rand in care NIMIC nu s-a putut inregistra (pana de scriere: index blocat, cheie fara
+# drept, mapping respins). Ciclul in sine nu esueaza (cycle_error ramane None), deci fara pagina de
+# aici alertele ar ramane nejudecate in tacere cat timp soc-metrics inca se scrie.
+RECORD_STALL_NOTIFY = 3
+_RECORD_STALL = {"n": 0}
+
+FALLBACK_NARRATIVE = ("Verdictul acestui caz nu s-a putut inregistra dupa mai multe incercari. Caz "
+                      "escaladat la om cu un verdict minim scris de cod, fara verdict de model.")
 
 
 def _ts(v) -> datetime | None:
@@ -497,40 +509,110 @@ def _record_failed(stats: dict | None, key: str, members: list[dict], entity: st
         return
     stats["fail_record_error"] = stats.get("fail_record_error", 0) + 1
     first = min((t for t in (_ts(_g(a, "@timestamp")) for a in members) if t), default=None)
-    stats.setdefault("_record_failed", []).append((key, first, entity))
+    stats.setdefault("_record_failed", []).append((key, first, entity, members))
+
+
+def _record_fallback(entity: str, members: list[dict]) -> bool:
+    """Verdictul MINIM al unui caz care nu s-a putut inregistra: scris de cod, undetermined +
+    escalate_human, cu referintele alertelor si motivele critice (momeala, senzor) recalculate din
+    alerta. Fara naratiunea modelului, fara cascada, fara plan: cat mai putin din ce ar fi putut
+    otravi documentul. Intoarce True daca verdictul si auditul s-au scris."""
+    try:
+        a = members[0] if members else {}
+        host = _g(a, "host.name")
+        esc = degraded.failure_escalation()
+        for flag, reason in ((honeytokens.escalation_reason(a) is not None, honeytokens.escalation_reason(a)),
+                             (sensor_rules.is_sensor_alert(a), EscalationReason.SENSOR_DETECTION)):
+            if flag and reason not in esc.reasons:
+                esc = EscalationDecision(escalate=True, reasons=[*esc.reasons, reason])
+        rule = _g(a, "kibana.alert.rule.name")
+        _record("RAPID", entity, degraded.no_model_verdict(host if isinstance(host, str) else None, "fast"),
+                FALLBACK_NARRATIVE, datetime.now(timezone.utc),
+                {"rule_name": rule if isinstance(rule, str) else None},
+                escalation=esc, failure=degraded.FailureKind.PROCESSING_ERROR,
+                refs=[alert_ref(x) for x in members[:CASE_MAX_REFS]], tier2="skipped_budget")
+        return True
+    except Exception as e:  # noqa: BLE001 — plasa de siguranta: daca nici ea nu merge, ramane pagina
+        print(f"  [verdictul minim nu s-a putut scrie] {entity[:300]}: {_err(e)}", flush=True)
+        return False
 
 
 def cursor_hold(target: datetime, stats: dict, seen: BoundedSeen) -> datetime:
     """Unde are voie sa ajunga cursorul cand unele cazuri nu s-au putut inregistra: cel mult la
     cea mai veche alerta nescrisa (interogarea e `gte`, cazurile deja scrise se recunosc ca
-    vazute). Cazurile care au epuizat reincercarile sunt abandonate (paginare + marcate vazute)."""
+    vazute). Cazurile care au epuizat reincercarile primesc un verdict minim scris de cod; daca
+    nici acela nu se scrie sunt abandonate, dar numai cu omul paginat (vezi mai sus)."""
     failed = stats.pop("_record_failed", [])
     if not failed:
+        _RECORD_STALL["n"] = 0
         return target
-    # Nimic nu s-a putut scrie in acest ciclu = problema e a scrierii (ES, cheie, index blocat),
-    # nu a unui caz anume: nu se abandoneaza nimic, cursorul asteapta.
+    # Nimic nu s-a putut scrie in acest ciclu = probabil problema e a scrierii (ES, cheie, index
+    # blocat), nu a unui caz anume: nu se abandoneaza nimic, cursorul asteapta. Dar un singur caz
+    # "otravit" intr-o perioada linistita arata la fel; deosebirea o face verdictul MINIM: daca el
+    # se scrie, scrierea merge si cazul e rezolvat; daca nici el nu se scrie, se asteapta.
     systemic = not (stats.get("total", 0) or stats.get("flood_cases", 0))
+    probe_failed = False             # in ciclul "sistemic" verdictul minim se incearca o singura data
+    wrote = 0
     hold = None
-    for key, first, entity in failed:
+    for key, first, entity, *rest in failed:
+        members = rest[0] if rest else []
         n = _RECORD_RETRIES.get(key, 0) + 1
         _RECORD_RETRIES[key] = n
         _RECORD_RETRIES.move_to_end(key)
         while len(_RECORD_RETRIES) > _RECORD_RETRIES_MAX:
             _RECORD_RETRIES.popitem(last=False)
-        if first is None or (not systemic and n >= RECORD_MAX_RETRIES):
-            _RECORD_RETRIES.pop(key, None)
-            seen.add(key)
-            stats["record_abandoned"] = stats.get("record_abandoned", 0) + 1
-            print(f"  [ABANDONAT dupa {n} incercari de inregistrare, omul e anuntat] {entity[:300]}",
-                  flush=True)
-            notify.notify_human(
+        if first is None or n >= RECORD_MAX_RETRIES:
+            waiting = systemic and first is not None      # fara verdict minim scris, cazul asteapta
+            if members and not (waiting and probe_failed) and _record_fallback(entity, members):
+                _RECORD_RETRIES.pop(key, None)
+                seen.add(key)
+                wrote += 1
+                stats["record_fallback"] = stats.get("record_fallback", 0) + 1
+                stats["total"] = stats.get("total", 0) + 1
+                stats["escalated"] = stats.get("escalated", 0) + 1
+                stats["no_model"] = stats.get("no_model", 0) + 1
+                print(f"  [verdict MINIM scris dupa {n} incercari de inregistrare, cazul e la om] "
+                      f"{entity[:300]}", flush=True)
+                continue
+            if waiting:
+                probe_failed = True
+                hold = first if hold is None else min(hold, first)
+                continue
+            paged = notify.notify_human(
                 "Caz NEINREGISTRAT: verdictul nu s-a putut scrie",
                 f"{entity[:300]}\n{n} incercari esuate; cazul nu are verdict in verdicts-history / "
                 "soc-audit. Vezi jurnalul soc-orchestrator si alerta in Kibana.",
                 severity="critical", dedup_minutes=60, host="es-node-1",
                 dedup_key="record:" + hashlib.sha256(key.encode()).hexdigest()[:16])
+            # Abandonat DOAR cu omul anuntat. Pagina neplecata (webhook cazut sau nesetat): cazul
+            # mai e tinut, pana la plafonul dur; dupa el se abandoneaza cu urma in jurnal si in
+            # documentul ciclului (`record_abandoned_unpaged`), ca SOC-ul sa nu ramana pe loc.
+            hard = n >= RECORD_MAX_RETRIES * RECORD_HARD_CAP_FACTOR
+            if paged is not True and first is not None and not hard:
+                hold = first if hold is None else min(hold, first)
+                continue
+            _RECORD_RETRIES.pop(key, None)
+            seen.add(key)
+            stats["record_abandoned"] = stats.get("record_abandoned", 0) + 1
+            if paged is not True:
+                stats["record_abandoned_unpaged"] = stats.get("record_abandoned_unpaged", 0) + 1
+                _side_error("record_abandoned_unpaged")
+            print(f"  [ABANDONAT dupa {n} incercari de inregistrare, "
+                  f"{'omul e anuntat' if paged is True else 'PAGINA NU A PLECAT'}] {entity[:300]}",
+                  flush=True)
             continue
         hold = first if hold is None else min(hold, first)
+    # Omul afla dupa RECORD_STALL_NOTIFY cicluri la rand in care NIMIC nu s-a putut scrie (nici
+    # verdictul minim), apoi din ora in ora.
+    _RECORD_STALL["n"] = _RECORD_STALL["n"] + 1 if (systemic and not wrote) else 0
+    if _RECORD_STALL["n"] and (_RECORD_STALL["n"] == RECORD_STALL_NOTIFY or _RECORD_STALL["n"] % 30 == 0):
+        _side_error("record_stall")
+        notify.notify_human(
+            f"Orchestratorul: niciun verdict nu se poate scrie de {_RECORD_STALL['n']} cicluri",
+            f"{len(failed)} cazuri neinregistrate in ultimul ciclu; cursorul sta pe loc si alertele NU "
+            "sunt judecate. Verifica verdicts-history / soc-audit (index blocat, cheie, mapping) si "
+            "`journalctl -u soc-orchestrator` (randurile `EROARE la inregistrare`).",
+            severity="critical", dedup_key="record:stall", dedup_minutes=60, host="es-node-1")
     if hold is None or hold >= target:
         return target
     print(f"  [cursor] tinut la {hold.isoformat()} (cazuri neinregistrate, se reiau)", flush=True)
@@ -991,8 +1073,9 @@ def _run_loop(args) -> int:
         side = take_side_errors()
         if side:
             doc["side_errors"] = side        # efecte secundare esuate in acest ciclu, pe tip
-        if stats.get("record_abandoned"):
-            doc["record_abandoned"] = int(stats["record_abandoned"])
+        for k in ("record_abandoned", "record_abandoned_unpaged", "record_fallback"):
+            if stats.get(k):
+                doc[k] = int(stats[k])
         if "cascade" in stats:
             doc["cascade"] = stats["cascade"]           # faza 24: pasii cascadei in acest ciclu
         if "intake" in stats:
@@ -1324,7 +1407,9 @@ def startup_problems(args, env=None) -> list[str]:
     out: list[str] = []
     if not (env.get("ES_WRITER_API_KEY") or "").strip():
         out.append("ES_WRITER_API_KEY lipseste: pozitia (soc-state), verdictele si auditul nu se pot scrie")
-    for var, default in (("ES_URL", "http://localhost:9200"), ("LLM_BASE_URL", "http://localhost:11434/v1")):
+    # Adresa modelului: LLM_BASE_URL daca e pusa, altfel OLLAMA_URL (core/llm.base_url).
+    llm_var = "LLM_BASE_URL" if (env.get("LLM_BASE_URL") or "").strip() else "OLLAMA_URL"
+    for var, default in (("ES_URL", "http://localhost:9200"), (llm_var, "http://localhost:11434/v1")):
         url = (env.get(var) or default).strip()
         if not url.startswith(("http://", "https://")):
             out.append(f"{var} nu e o adresa http(s)")

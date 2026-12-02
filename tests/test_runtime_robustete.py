@@ -103,6 +103,7 @@ class Loop:
         m.setattr(orchestrator.notify, "notify_human",
                   lambda title, detail="", **k: self.pages.append((title, detail, k)) or True)
         m.setattr(orchestrator, "_RECORD_RETRIES", type(orchestrator._RECORD_RETRIES)())
+        m.setattr(orchestrator, "_RECORD_STALL", {"n": 0})
         m.delenv("SOC_PIPELINE", raising=False)
         orchestrator.take_side_errors()
 
@@ -257,10 +258,14 @@ def test_scrierea_cazuta_de_tot_nu_abandoneaza_nimic(monkeypatch):
     monkeypatch.setattr(orchestrator, "_RECORD_RETRIES", type(orchestrator._RECORD_RETRIES)())
     monkeypatch.setattr(orchestrator.notify, "notify_human", lambda *a, **k: pages.append(a) or True)
     first = T0 + timedelta(seconds=1)
+    monkeypatch.setattr(orchestrator, "_RECORD_STALL", {"n": 0})
     for _ in range(orchestrator.RECORD_MAX_RETRIES + 5):
         stats = {"total": 0, "_record_failed": [("k1", first, "e1"), ("k2", first + timedelta(seconds=5), "e2")]}
         assert orchestrator.cursor_hold(T0 + timedelta(minutes=5), stats, seen) == first
-    assert not pages and "k1" not in seen and "k2" not in seen
+    assert "k1" not in seen and "k2" not in seen and "record_abandoned" not in stats
+    # ...dar omul afla ca nimic nu se mai scrie (o data, dupa RECORD_STALL_NOTIFY cicluri la rand)
+    assert len(pages) == 1 and "niciun verdict nu se poate scrie" in pages[0][0]
+    assert orchestrator.take_side_errors().get("record_stall") == 1
 
 
 def test_cursor_hold_fara_esecuri_nu_schimba_nimic():
