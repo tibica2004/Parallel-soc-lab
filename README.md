@@ -128,7 +128,7 @@ Tier 3 la Kibana (`deploy/kibana/tier3_access.py`), gazdele-tinta (`deploy/web-p
 
 ```
 make check                  # compilare + teste unitare + regula de importuri + prompturi (ce ruleaza si CI)
-make test                   # doar testele unitare: fara model, fara Elasticsearch, ~15 s
+make test                   # doar testele unitare: fara model, fara Elasticsearch, ~30 s
 make audit                  # vulnerabilitati cunoscute in requirements.lock (cere pip-audit)
 ```
 
@@ -230,7 +230,13 @@ cursor). Modelul cazut nu cere interventie: tot ce e in curs escaladeaza la om.
   (lista in `DE_FACUT.md`, sectiunea 2) sunt acoperite doar de teste unitare.
 - **Instalarea e neverificata pe gazda reala** (fara sudo si fara contul elastic pentru agenti). La fel
   intarirea din faza 28 (unitatile schimbate, paza unitatilor programate, scrierea conditionata pe
-  `soc-cases`): verificata doar prin teste unitare; lista exacta in `docs/pasi/pas-28.md`.
+  `soc-cases`, masuratorile noi din urme si metrici): verificata doar prin teste unitare si printr-un
+  ciclu al orchestratorului rulat capat la capat pe un Elasticsearch FALS (`tests/test_capat_la_capat.py`);
+  lista exacta, inclusiv defectele gasite si nereparate, in `docs/pasi/pas-28.md`.
+- **Scrierea verdictului e "cel putin o data"**: daca scrierea auditului cade dupa cea a verdictului,
+  cazul se reia si `verdicts-history` ramane cu un document in plus pentru el. Un caz care nu se poate
+  inregistra deloc primeste, dupa `RECORD_MAX_RETRIES` incercari, un verdict minim scris de cod
+  (undetermined + escalate_human).
 - **Indicii si cheile de baza nu se creeaza din script**: `ES_API_KEY`, `ES_READER_API_KEY`,
   `ES_WRITER_API_KEY`, cheile nday (`ES_VULNS_/INCIDENTS_/METRICS_WRITER_API_KEY`), `KIBANA_TIER3_API_KEY`
   si indicii `verdicts-history`, `soc-audit`, `soc-traces`, `soc-state`, `soc-incidents`, `soc-hunts`,

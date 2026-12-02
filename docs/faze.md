@@ -225,17 +225,27 @@ neschimbat 23664c93b9cd). Nimic aplicat pe hosturi; depinde de aplicarea fazei 2
 ## Faza 28 — pregatirea pentru productie (`final`)
 
 Fara functii noi de detectie sau de verdict: intarirea a ce exista, in doua valuri de agenti pe zone de
-fisiere (2026-12-02). Valul 1: oprire curata si pornire validata a orchestratorului, cazul nescris tine
-cursorul, manifestul modelelor cu lacat, porti de activare cu minime de cazuri (MIN_VALIDATION_CLOSURES,
-MIN_VALIDATION_ATTACKS, MIN_SHADOW_CLOSURES), interfata intarita (sesiuni, limitator, /healthz), o
-singura cale de instalare (deploy/install.sh), unitati intarite cu OnFailure. Valul 2, operare:
-soc-cases scris doar conditionat (inchiderea omului nu se mai pierde sub un verdict simultan), scrierile
-omului vizibile imediat, autentificarea interfetei inchisa la greseala si PBKDF2 la 600 000 de iteratii,
-coada cazurilor ordonata de cod cu varsta si termen, soc-absence care tace pentru gazdele sterse si
-pazeste unitatile programate si ciclurile esuate, unitati care nu mai repornesc in bucla la un refuz de
-pornire si un Tier 3 al carui esec se vede. Detalii, campurile noi si ce are de facut omul:
-docs/pasi/pas-28.md.
+fisiere si o verificare finala a intregului arbore (2026-12-02). Valul 1: oprire curata si pornire
+validata a orchestratorului, cazul nescris tine cursorul, manifestul modelelor cu lacat, porti de
+activare cu minime de cazuri (MIN_VALIDATION_CLOSURES, MIN_VALIDATION_ATTACKS, MIN_SHADOW_CLOSURES),
+interfata intarita (sesiuni, limitator, /healthz), o singura cale de instalare (deploy/install.sh),
+unitati intarite cu OnFailure. Valul 2, operare: soc-cases scris doar conditionat (inchiderea omului nu
+se mai pierde sub un verdict simultan), scrierile omului vizibile imediat, autentificarea interfetei
+inchisa la greseala si PBKDF2 la 600 000 de iteratii, coada cazurilor ordonata de cod cu varsta si
+termen, soc-absence care tace pentru gazdele sterse si pazeste unitatile programate si ciclurile esuate,
+unitati care nu mai repornesc in bucla la un refuz de pornire si un Tier 3 al carui esec se vede.
+Valul 2, masurare (doar inregistrare, niciun verdict schimbat): rezultate tipizate ale uneltelor si
+marimea lor, argumente din afara cazului, abaterile iesirii modelului, suportul verificat la Tier 2,
+benign inchis fara nicio regasire reusita, digestul modelului servit, limite Wilson si F-beta (beta=3),
+esantionul de control fara masuratoarea circulara. Valul 3, verificare: ciclul real al orchestratorului
+rulat capat la capat pe un Elasticsearch fals cu stare (cele doua intrari, cascada off/shadow/on, model
+cazut, scriere cazuta, SIGTERM); reparate: garda de invatare nu mai poate promova un model, un caz care
+nu se poate inregistra primeste un verdict minim scris de cod (undetermined + escalate_human) in loc sa
+fie abandonat, scrierea cazuta de tot pagineaza omul dupa 3 cicluri, LLM_BASE_URL gol, webhook
+substituent, install.sh verify cu adresa modelului. Detalii, campurile noi, ce a ramas nereparat si ce
+are de facut omul: docs/pasi/pas-28.md.
 
-Stare 2026-12-02: cod si teste pe ramura (2023 de teste local dupa partea de operare a valului 2;
-import-linter 8/8; prompt_set neschimbat 23664c93b9cd). NIMIC verificat pe es-node-1: fara sudo, fara
-contul elastic, fara ssh. Portile cu atacuri reale raman datorate (web-prod lipseste).
+Stare 2026-12-02: cod si teste pe ramura (2145 de teste trecute, 2 sarite; import-linter 8/8; prompt_set
+neschimbat 23664c93b9cd; shellcheck nerulat local). NIMIC verificat pe es-node-1: fara sudo, fara contul
+elastic, fara ssh; ciclul capat la capat a rulat doar pe un Elasticsearch fals. Portile cu atacuri reale
+raman datorate (web-prod lipseste).

@@ -32,6 +32,15 @@ nu au sudo si nici contul elastic, deci nimic de mai jos nu a fost rulat pe gazd
       facut omul"): prima ora a unitatilor `soc-tier3` (esueaza acum vizibil daca un pas esueaza),
       `soc-learn*`, liniile `unitatea ...: reusita acum` din `journalctl -u soc-absence`, un caz inchis de
       proba in `/cases` (documentul din `soc-cases` ramane `closed`, cu verdictele neschimbate).
+- [ ] Faza 28, dupa prima zi de rulare: in `soc-metrics type=cycle` nu trebuie sa apara
+      `side_errors.trace` (mapping-ul lui `soc-traces` respinge campurile noi ale urmelor),
+      `record_fallback`, `record_abandoned` sau `side_errors.record_stall` (o scriere de verdict esueaza).
+      `SOC_DISCORD_WEBHOOK` trebuie sa fie o adresa https reala (cu `CHANGE_ME` nu pleaca nicio pagina).
+- [ ] Faza 28, gasite la verificarea finala si NEREPARATE (`docs/pasi/pas-28.md`, "Gasit si
+      NEREPARAT"): verdict dublat cand cade scrierea auditului (cere identificatori deterministi);
+      `tier2="investigated"` scris inainte ca Tier 2 sa termine (SIGTERM la mijloc); variabilele
+      numerice din mediu citite la import; `soc-exposure` cu `ExecStart=-` (esec invizibil);
+      `install.sh checkout` reluat la jumatate; asteptarea fara limita a lacatului de model in interfata.
 - [ ] `KIBANA_TIER3_API_KEY`: `deploy/kibana/tier3_access.py` o scrie in `env.sh`; serviciile citesc
       `soc.env`. Pe es-node-1 e deja in ambele; pe o gazda noua se copiaza de mana.
 

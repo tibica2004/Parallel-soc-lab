@@ -40,7 +40,7 @@ Rezultate de referinta (porti de regresie):
 - harness validare (scenarios_validation.yml, 8): 8/8
 - harness cale rapida (scenarios_fast.yml, 4): 4/4
 Ruleaza: `SCENARIOS=<fisier> VERBOSE=1 python3 -u harness.py | tee results/<nume>-$(date +%F-%H%M).txt`. Sunt lente (genereaza atacuri reale pe web-prod), ruleaza-le in fundal cu timeout mare.
-Portile NU se pot rula cat timp web-prod lipseste (din 2026-11-26); ultima trecuta e din 2026-11-17, pe faza 22 (results/README.md). Pana la refacerea tintelor, singura plasa automata sunt testele unitare, iar schimbarile care ating verdictul raman cu poarta datorata (DE_FACUT.md, sectiunea 2).
+Portile NU se pot rula cat timp web-prod lipseste (din 2026-11-26); ultima trecuta e din 2026-11-17, pe faza 22 (results/README.md). Pana la refacerea tintelor, singura plasa automata sunt testele unitare, iar schimbarile care ating verdictul raman cu poarta datorata (DE_FACUT.md, sectiunea 2). Dintre teste, tests/test_capat_la_capat.py ruleaza ciclul real al orchestratorului (cele doua intrari, cascada off/shadow/on, model cazut, scriere cazuta, SIGTERM) pe un Elasticsearch FALS in memorie: dovedeste logica, nu gazda.
 
 =====================================================================
 PRINCIPII NENEGOCIABILE
