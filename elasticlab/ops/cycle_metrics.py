@@ -8,10 +8,13 @@ bucla (R9 se aplica alertelor, nu observabilitatii).
 """
 from __future__ import annotations
 
+import json
 import os
+from datetime import datetime
+from pathlib import Path
 
 from elasticlab.core.policy import shadow_mode
-from datetime import datetime
+from elasticlab.paths import REPO_ROOT
 
 INDEX = "soc-metrics"
 
@@ -42,6 +45,29 @@ def build_cycle_doc(*, cycle: int, cycle_id: str, started: datetime, ended: date
         "shadow": shadow_mode(),
         "model_tag": os.environ.get("MODEL_FAST", "qwen3:14b"),
     }
+
+
+def served_model(state_path: Path | None = None) -> dict:
+    """Identitatea modelului SERVIT, asa cum a vazut-o ultima sonda (ops/llm_probe.py o tine in
+    fisierul ei de stare): `model_digest` + `model_digest_at`. `qwen3:14b` e o eticheta mutabila pe
+    alt host: fara digest, un model re-tras arata la fel in toate metricile. Doar INREGISTRARE:
+    nimic nu se blocheaza pe o nepotrivire. Fisier lipsa / necitibil / fara digest -> {} (campurile
+    lipsesc din document, cititorii le trateaza ca optionale). Nu arunca."""
+    path = state_path or Path(os.environ.get("LLM_PROBE_STATE",
+                                             str(REPO_ROOT / "data" / "llm_probe.json")))
+    try:
+        st = json.loads(path.read_text())
+        dg = st.get("model_digest")
+        if not isinstance(dg, str) or not dg:
+            return {}
+        out = {"model_digest": dg[:128]}
+        if isinstance(st.get("model_digest_at"), str):
+            out["model_digest_at"] = st["model_digest_at"][:40]
+        if isinstance(st.get("model_digest_tag"), str):
+            out["model_digest_tag"] = st["model_digest_tag"][:128]
+        return out
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def write(es, doc: dict) -> str | None:

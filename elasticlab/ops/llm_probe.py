@@ -60,6 +60,30 @@ def evaluate(tags: dict | None, model: str) -> tuple[bool, list[str], str | None
     return True, names, None
 
 
+def model_digest(tags: dict | None, model: str) -> str | None:
+    """Digestul modelului configurat, din raspunsul /api/tags. Pur.
+
+    API-ul nativ Ollama listeaza fiecare model cu `name`, `model`, `modified_at`, `size`, `digest`
+    (sha256 al manifestului) si `details`. Numele campului NU a putut fi confirmat pe serverul
+    real din mediul de lucru (fara acces la GPU): daca lipseste sau are alta forma, intoarce None
+    si sonda merge mai departe exact ca inainte."""
+    if not isinstance(tags, dict):
+        return None
+    for m in tags.get("models") or []:
+        if isinstance(m, dict) and model in (m.get("name"), m.get("model")):
+            dg = m.get("digest")
+            if isinstance(dg, str) and 8 <= len(dg.strip()) <= 128:
+                return dg.strip().lower()
+            return None
+    return None
+
+
+def digest_change(prev: str | None, cur: str | None) -> bool:
+    """Schimbare REALA de model: ambele digesturi cunoscute si diferite. Prima citire sau o citire
+    lipsa nu e schimbare. Pur."""
+    return bool(prev) and bool(cur) and prev != cur
+
+
 def next_failures(prev: int, ok: bool) -> int:
     return 0 if ok else prev + 1
 
@@ -108,6 +132,19 @@ def main() -> int:
             ok = False
 
     st = load_state()
+    # Identitatea modelului servit (doar INREGISTRARE, nu blocheaza nimic): digestul ajunge in
+    # documentul sondei si, prin fisierul de stare, in documentele type=cycle ale orchestratorului.
+    # Ultimul digest cunoscut se pastreaza cand o citire lipseste (tunel cazut).
+    dg = model_digest(tags, model)
+    if dg:
+        doc["model_digest"] = dg
+        if st.get("model_digest_tag") in (None, model) and digest_change(st.get("model_digest"), dg):
+            doc["model_digest_changed"] = True
+            doc["model_digest_prev"] = str(st.get("model_digest"))[:128]
+            log.warning("modelul servit s-a SCHIMBAT sub aceeasi eticheta %s: %s -> %s (portile "
+                        "inregistrate au fost masurate pe modelul vechi)", model,
+                        doc["model_digest_prev"][:12], dg[:12])
+        st.update(model_digest=dg, model_digest_at=now.isoformat(), model_digest_tag=model)
     st["failures"] = next_failures(int(st.get("failures", 0)), ok)
     doc["consecutive_failures"] = st["failures"]
     save_state(st)
