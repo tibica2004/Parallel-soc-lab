@@ -1,21 +1,12 @@
-# [Unit]: descrierea si ordinea de pornire.
 [Unit]
-# Numele care apare in `systemctl status` si in jurnal.
 Description=Agentic SOC - orchestrator (SHADOW MODE)
-# After= doar ORDONEAZA pornirea (dupa retea, Docker si tunelul LLM); nu porneste nimic.
 After=network-online.target docker.service soc-llm-tunnel.service
-# Wants= le PORNESTE efectiv: cand porneste orchestratorul, systemd le porneste si pe acestea.
 Wants=network-online.target soc-llm-tunnel.service
 
-# [Service]: cum ruleaza procesul.
 [Service]
-# Ruleaza ca tiberiu, nu ca root.
 User=tiberiu
-# Toate caile relative pornesc din acest director.
 WorkingDirectory=/home/tiberiu/lab
-# Variabilele de mediu (cheile, setarile) se incarca din fisier.
 EnvironmentFile=/home/tiberiu/lab/soc.env
-# Python scrie iesirea imediat, fara buffer: jurnalul (journalctl) apare in timp real.
 Environment=PYTHONUNBUFFERED=1
 # SHADOW fortat in comanda de pornire. ATENTIE: o linie Environment=SHADOW_MODE=true
 # NU ar fi fost suficienta — variabilele din EnvironmentFile o suprascriu.
@@ -23,29 +14,21 @@ Environment=PYTHONUNBUFFERED=1
 # deci nicio valoare din soc.env nu o poate schimba. Iesirea din shadow cere
 # modificarea deliberata a acestei linii.
 ExecStart=/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python orchestrator.py --loop --interval 120 --sweep-every 30 --hunt-limit 5 --limit 50
-# Reporneste daca procesul moare cu eroare, e omorat de un semnal sau pica watchdog-ul.
 Restart=on-failure
-# 30 s de asteptare inainte de repornire, ca sa nu intre intr-o bucla rapida de caderi.
 RestartSec=30
 # Pasul 7 / G7. Watchdog: orchestratorul trimite WATCHDOG=1 (sdnotify.py) dupa fiecare alerta,
 # investigatie si ciclu; fara semnal 15 min -> systemd il omoara si Restart=on-failure il
 # reporneste. 900 s, nu 300: ciclurile masurate sub harness ajung la ~12 min.
-# NotifyAccess=main: doar procesul principal poate trimite mesaje catre systemd.
 NotifyAccess=main
 WatchdogSec=900
-# Varf masurat: 119 MB. Plafonul opreste o scurgere sa sufoce ES-ul de pe acelasi host
-# (peste 2 GB, kernelul omoara procesul).
+# Varf masurat: 119 MB. Plafonul opreste o scurgere sa sufoce ES-ul de pe acelasi host.
 MemoryMax=2G
-# Procesul (si copiii lui) nu pot obtine privilegii mai mari decat cele cu care a pornit.
 NoNewPrivileges=yes
 # Sistemul de fisiere read-only, cu exceptia data/ (singurul loc unde scrie: dedup-ul
 # notificarilor). Verificat: niciun subprocess/ssh in modulele importate.
 ProtectSystem=strict
-# /tmp si /var/tmp proprii, izolate de restul sistemului.
 PrivateTmp=yes
 ReadWritePaths=/home/tiberiu/lab/data
 
-# [Install]: fara efect la rulare; citita doar de `systemctl enable/disable`. Fara ea serviciul
-# poate fi pornit manual, dar nu poate fi activat la boot.
 [Install]
 WantedBy=multi-user.target
