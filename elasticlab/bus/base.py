@@ -24,6 +24,7 @@ from elasticlab.contracts.messages import TOPICS
 log = logging.getLogger("soc.bus")
 
 Handler = Callable[[BaseModel], None]
+MAX_ERRORS = 100
 
 
 def check(topic: str, msg: BaseModel) -> None:
@@ -45,7 +46,10 @@ class Bus(Protocol):
 class InProcessBus:
     def __init__(self) -> None:
         self._subs: dict[str, list[tuple[Handler, bool]]] = defaultdict(list)
-        self.errors: list[tuple[str, str]] = []      # (subiect, eroare) din abonarile izolate
+        # (subiect, eroare) din abonarile izolate: doar ultimele MAX_ERRORS (un handler care crapa
+        # la fiecare caz, saptamani la rand, nu are voie sa umple memoria); totalul in error_count.
+        self.errors: list[tuple[str, str]] = []
+        self.error_count = 0
 
     def subscribe(self, topic: str, handler: Handler, *, isolated: bool = False) -> None:
         if topic not in TOPICS:
@@ -61,7 +65,9 @@ class InProcessBus:
             try:
                 handler(msg)
             except Exception as e:  # noqa: BLE001 — efect secundar: nu opreste lantul
+                self.error_count += 1
                 self.errors.append((topic, f"{type(e).__name__}: {e}"[:200]))
+                del self.errors[:-MAX_ERRORS]
                 log.warning("bus: handler izolat pe %s a esuat: %s", topic, type(e).__name__)
 
 
