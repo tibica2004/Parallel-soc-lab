@@ -37,7 +37,7 @@ from typing import Callable
 from elasticlab.contracts.learning import (ActiveStats, ControllerInput, LabeledBucket, ModelRecord,
                                            ModelState, PipelineConfig, ShadowStats, Transition,
                                            ValidationMetrics, as_utc)
-from elasticlab.core import classifier, controller, pipelines
+from elasticlab.core import classifier, controller, pipelines, stats
 from elasticlab.core import learning_metrics as LM
 from elasticlab.store import buckets as B
 from elasticlab.store import models as M
@@ -169,6 +169,19 @@ def external_candidate(es, p: PipelineConfig, now: datetime, manifest: dict,
     return rec
 
 
+def unseen_validation(art: dict | None, val: list[LabeledBucket]) -> list[LabeledBucket]:
+    """Grupurile de validare pe care modelul `art` NU s-a antrenat (artefactul isi listeaza
+    exemplele in `labeled`). Pur. Artefact fara lista citibila -> nimic nu se poate garanta
+    nevazut -> lista goala (conservator)."""
+    if not isinstance(art, dict) or not isinstance(art.get("labeled"), list):
+        return []
+    try:
+        trained = {row[0] for row in art["labeled"]}
+    except (TypeError, IndexError, KeyError):
+        return []
+    return [s for s in val if s.bucket_id not in trained]
+
+
 def labels_changed(art: dict | None, samples: list[LabeledBucket]) -> int:
     """Cate etichete difera fata de cele pe care s-a antrenat modelul (noi, schimbate, disparute)."""
     if art is None:
@@ -248,6 +261,47 @@ def case_label(row: dict, bucket_docs: dict[str, dict]) -> str | None:
     return cons if cons in ("attack", "benign") else None
 
 
+def control_label(row: dict, bucket_docs: dict[str, dict]) -> str | None:
+    """Eticheta unui caz din ESANTIONUL DE CONTROL, fara masuratoarea circulara. Pur.
+
+    O inchidere a pasului 2 (`cascade.step == "human_label"`) a fost provocata chiar de consensul
+    benign al grupului: judecata fata de ACELASI consens nu poate iesi niciodata "dezacord", deci nu
+    masoara nimic. Acolo conteaza doar ground_truth-ul CAZULUI (pus de om pe acel caz) sau un consens
+    care intre timp a devenit attack (s-a schimbat dupa inchidere: semnal real). Restul = nejudecat
+    (None). Inchiderile modelului (pasul 3) au aparut fara consens, deci consensul de acum e
+    independent de ele si ramane valabil."""
+    gt = row.get("ground_truth")
+    if gt in ("attack", "benign"):
+        return gt
+    c = row.get("cascade") or {}
+    cons = (bucket_docs.get(c.get("bucket_id")) or {}).get("consensus")
+    if c.get("step") == "human_label":
+        return "attack" if cons == "attack" else None
+    return cons if cons in ("attack", "benign") else None
+
+
+def control_report(rows_since_active: list[dict], bucket_docs: dict[str, dict]) -> dict:
+    """Esantionul de control in cifre (pentru cascade_metrics si raport). Pur.
+
+      cases          cazuri din esantion (ar fi fost inchise, au mers la om)
+      labeled        cu eticheta care masoara ceva (control_label)
+      unlabeled      fara nicio eticheta: nu masoara nimic pana nu le priveste un om
+      circular       inchideri ale pasului 2 cu doar consensul care le-a provocat: NEJUDECATE
+      disagreements  etichetate attack
+      disagreement_rate / disagreement_upper95
+                     proportia si limita superioara Wilson 95%: "0 din 5" inseamna cel mult 0.43"""
+    ctrl = [r for r in rows_since_active if (r.get("cascade") or {}).get("control_sample")]
+    labels = [control_label(r, bucket_docs) for r in ctrl]
+    circular = sum(1 for r, lab in zip(ctrl, labels)
+                   if lab is None and case_label(r, bucket_docs) is not None)
+    labeled = [x for x in labels if x is not None]
+    dis = sum(1 for x in labeled if x == "attack")
+    return {"cases": len(ctrl), "labeled": len(labeled),
+            "unlabeled": len(ctrl) - len(labeled) - circular, "circular": circular,
+            "disagreements": dis, "disagreement_rate": LM.rate(dis, len(labeled)),
+            "disagreement_upper95": stats.wilson_upper(dis, len(labeled))}
+
+
 def attack_on_closed(doc: dict, since: datetime) -> bool:
     """Pur. Un om a spus "attack" pe un grup pe care cascada l-a inchis de la `since` incoace:
     un vot attack (chiar fara majoritate), decizia finala attack, sau decizia asteptata attack a
@@ -273,14 +327,14 @@ def active_stats(rows_since_active: list[dict], rows_24h: list[dict], bucket_doc
     """Pur. Declansatorii de retrogradare pentru modelul activ."""
     since = active.state_since
     hit = any(attack_on_closed(d, since) for d in bucket_docs.values())
-    ctrl = [r for r in rows_since_active if (r.get("cascade") or {}).get("control_sample")]
-    labeled = [case_label(r, bucket_docs) for r in ctrl]
-    labeled = [x for x in labeled if x is not None]
+    # Fara masuratoarea circulara (control_label): o inchidere a pasului 2 judecata fata de
+    # consensul care a provocat-o nu numara ca "etichetata de acord".
+    ctrl = control_report(rows_since_active, bucket_docs)
     n = len(rows_24h)
     preds = [r for r in rows_24h if (r.get("cascade") or {}).get("model_hash")]
     outl = sum(1 for r in preds if (r.get("cascade") or {}).get("outlier"))
-    return ActiveStats(human_attack_on_closed_bucket=hit, control_labeled=len(labeled),
-                       control_disagreements=sum(1 for x in labeled if x == "attack"),
+    return ActiveStats(human_attack_on_closed_bucket=hit, control_labeled=ctrl["labeled"],
+                       control_disagreements=ctrl["disagreements"],
                        new_bucket_rate=(min(1.0, LM.rate(new_buckets_24h, n) or 0.0)
                                         if n >= DRIFT_MIN_CASES else None),
                        outlier_rate=LM.rate(outl, len(preds)) if len(preds) >= DRIFT_MIN_CASES else None,
@@ -296,7 +350,17 @@ def pipeline_metrics(rows: list[dict], bucket_docs: dict[str, dict]) -> dict:
             continue
         c = r.get("cascade") or {}
         pairs.append((lab, bool(c.get("applied") or c.get("would_close"))))
-    return {"cascade": LM.confusion(pairs),
+    # Increderea modelului invatat ca probabilitate: pe cosuri, cat din deciziile lui "benign" au
+    # eticheta umana benign (per caz, deci un grup des intalnit cantareste mai mult). Doar raport;
+    # pragul benign_close ramane cel din configurare.
+    rel = []
+    for r in rows:
+        c = r.get("cascade") or {}
+        if c.get("model_hash") and c.get("decision") == "benign":
+            lab = case_label(r, bucket_docs)
+            if lab is not None:
+                rel.append((c.get("confidence"), lab == "benign"))
+    return {"cascade": LM.confusion(pairs), "reliability_benign": stats.reliability_table(rel),
             "steps": LM.step_counts((r.get("cascade") or {}).get("step") or "?" for r in rows),
             "cases": len(rows)}
 
@@ -422,7 +486,18 @@ def run_pipeline(es, p: PipelineConfig, *, now: datetime, root: Path, manifest: 
     else:
         sh_art, sh_ok = _artifact(root, shadow, p)
         _act_art, act_ok = _artifact(root, active, p)
-    sh_val: ValidationMetrics | None = classifier.evaluate(sh_art, val) if (sh_art and val) else None
+    # "Validarea de acum" a umbrei: DOAR pe grupurile pe care umbra nu s-a antrenat. Validarea =
+    # cele mai noi grupuri dupa last_seen, iar last_seen se muta la fiecare alerta noua, deci un grup
+    # din antrenarea umbrei poate ajunge intre cele mai noi; masurata si pe el, poarta de activare
+    # (si comparatia cu un candidat) ar fi optimista. Fara niciun grup nevazut nu exista masuratoare
+    # de acum (None): ramane validarea de la antrenare, cu minimele ei.
+    sh_val: ValidationMetrics | None = None
+    if sh_art and val:
+        unseen = unseen_validation(sh_art, val)
+        report["shadow_validation_now"] = {"validation": len(val), "unseen": len(unseen),
+                                           "excluded_trained": len(val) - len(unseen)}
+        if unseen:
+            sh_val = classifier.evaluate(sh_art, unseen)
     if external and shadow is not None and cand is not None and cand.model_hash == shadow.model_hash:
         sh_val = cand.validation
 
@@ -443,8 +518,9 @@ def run_pipeline(es, p: PipelineConfig, *, now: datetime, root: Path, manifest: 
                          sort=[{"last_closed_at": "desc"}], query={"bool": {"filter": [
                              {"term": {"pipeline": p.id}}, {"exists": {"field": "last_closed_at"}}]}})
         bdocs_all = {**bdocs, **{d["bucket_id"]: d for d in closed if d.get("bucket_id")}}
-        act_stats = active_stats([r for r in rows if _ts(r["@timestamp"]) >= active.state_since],
-                                 rows_24h, bdocs_all, active, nb, act_ok)
+        rows_act = [r for r in rows if _ts(r["@timestamp"]) >= active.state_since]
+        act_stats = active_stats(rows_act, rows_24h, bdocs_all, active, nb, act_ok)
+        report["control_sample"] = control_report(rows_act, bdocs_all)
     reg = M.last_regression(manifest, p.id, shadow.model_hash, prompt_set) if shadow else None
     if not shadow:
         changed = len(samples)
@@ -477,6 +553,9 @@ def run_pipeline(es, p: PipelineConfig, *, now: datetime, root: Path, manifest: 
         effects.metric({"@timestamp": now.isoformat(), "type": "cascade_metrics", "pipeline": p.id,
                         "labels": report["labels"], "shadow_stats": sh_stats.model_dump(),
                         "active_stats": act_stats.model_dump(), "blockers": report["activation_blockers"],
+                        **({"control_sample": report["control_sample"]} if "control_sample" in report else {}),
+                        **({"shadow_validation_now": report["shadow_validation_now"]}
+                           if "shadow_validation_now" in report else {}),
                         "active_hash": active.model_hash if active else None,
                         "shadow_hash": shadow.model_hash if shadow else None,
                         "truncated_queries": sorted(trunc), **report["metrics"]})
