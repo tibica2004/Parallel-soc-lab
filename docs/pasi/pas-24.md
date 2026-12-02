@@ -3,7 +3,8 @@
 Ramura `faza-24-decizie-invatata`, pornita din `faza-26-intrare-grupare` (2026-11-27). Lucrata cap-coada
 dupa exceptiile E1-E5 din sarcina: alegerile de proiectare de mai jos sunt ale agentului, cu
 alternativa respinsa langa fiecare. Nimic nu a rulat pe hosturi; tot ce cere drepturi e in
-`deploy/faza-24-apply.sh` (revenire: `deploy/faza-24-rollback.sh`).
+`deploy/faza-24-checkout.sh` (pregatirea ~/lab) si `deploy/faza-24-apply.sh` (revenire:
+`deploy/faza-24-rollback.sh`).
 
 ## Pe scurt
 
@@ -143,12 +144,38 @@ controlorul nu poate activa nimic (nicio regresie trecuta) — comportament inte
   se opreste la acel pas.
 - **Cheia de etichete Kibana**: are write pe `.alerts-security.alerts-default` (cerut de API-ul
   Kibana). Codul o foloseste doar prin `ops/kibana_tags.py`; privilegiul de functie se ia din
-  `/api/features` (id-ul exact al versiunii 9.5 nu l-am putut verifica fara Kibana).
+  `/api/features` la aplicare (cea mai noua `siem*` si, daca exista, `securitySolutionAlerts*`). Id-ul
+  exact din Kibana 9.5.1 NU e verificat (2026-12-02: `/api/features` cere un cont cu drepturi Kibana,
+  iar cheile scoped existente sunt refuzate, 403). De aceea scriptul incearca cheia pe API-ul de
+  etichete (id de alerta inexistent, 0 alerte atinse) inainte s-o scrie in soc.env si o invalideaza
+  daca e refuzata.
 - **Pasul 2 cu etichete gresite**: un grup etichetat benign gresit ar inchide cazuri similare dupa
   activare. Plase: L4, esantionul de control, retrogradarea la primul attack pe un grup inchis.
 - **Puncte de decizie prea grosiere/fine**: grupuri prea mari amesteca atacuri cu benigne (contrazise
   in umbra -> nu se activeaza); prea fine -> drift mare -> retrogradare. Se ajusteaza in
   config/pipelines.yml cu `decision_points_version` marit (etichetele vechi nu se transfera).
 - **Productia de azi**: la verificarea din 2026-11-27, `soc-orchestrator` din ~/lab cadea in bucla cu
-  `TabError` (orchestrator.py:801, modificari locale necomise). Nu e cauzat de faza; scriptul cere
-  `git stash` inainte de checkout.
+  `TabError` (orchestrator.py:801, modificari locale necomise). Nu e cauzat de faza; checkout-ul il
+  face `deploy/faza-24-checkout.sh` (patch + `git stash`, vezi mai jos).
+
+## Aplicarea in productie (starea reala verificata pe es-node-1, 2026-12-02, doar citire)
+
+Ce am gasit si cum il trateaza scripturile:
+
+| Constatare | Tratare |
+|---|---|
+| ~/lab: faza-22, 4 fisiere urmarite modificate local (orchestrator.py, cycle_metrics.py, deploy/soc-orchestrator.service, docs/pasi/pas-10-12.md) | `deploy/faza-24-checkout.sh`: copie in `~/lab-backups/faza24-<data>/` (patch, HEAD, soc.env, unitatile), `git stash push -m ...`, hash-ul stash-ului notat |
+| ramura fazei e deja checkout in worktree-ul `~/lab-faza24` (git refuza aceeasi ramura in doua worktree-uri) | `git checkout --detach <commit>` in ~/lab (fixeaza exact commitul revizuit) |
+| 3 fisiere `results/*` neurmarite in ~/lab, urmarite pe ramura (identice) | mutate in copia de siguranta; un fisier DIFERIT opreste scriptul |
+| `soc-metrics` si `verdicts-history` au mapping dinamic; `pipeline` (faza 26) se scrie la fiecare ciclu, si pe legacy | orchestratorul se opreste inainte de checkout; mapping-urile fazelor 24 si 26 se pun inainte de prima pornire pe codul nou |
+| `soc-buckets`, `soc-learning-audit` nu exista; ES_LEARNING_WRITER_API_KEY / KIBANA_ALERT_TAGS_API_KEY lipsesc din soc.env | create la pasii 2-3 cu contul elastic (ELASTIC_PASSWORD exista in ~/lab/.env); `--admin` / `--fara-admin` separa pasii care cer contul elastic |
+| ExecStart instalat = cel din depozit (SHADOW_MODE=true) | verificat inainte si dupa; neatins |
+| timerele soc-* instalate: absence, backup-pull, backup-restore-test, exposure, fp-rate, llm-probe, nday, readiness, static, tier3 | scriptul activeaza DOAR soc-learn*; nu reactiveaza nimic altceva |
+
+Modificarile locale din productie (2026-12-02) si ce s-a adus pe ramura: comentariile explicative
+ale omului din orchestrator.py si deploy/soc-orchestrator.service (fara diacritice, in
+`elasticlab/apps/orchestrator.py` si in unitate; comentariul despre SHADOW fortat ramane cel vechi,
+ExecStart neatins). NU s-au adus, pentru ca schimba comportament testat/documentat si cer decizia
+omului: scoaterea lui `sdnotify.ready()`, a ordonarii cozii in restanta (`degraded.order_backlog`),
+a lui `stats["backlog"]` (fara el, `backlog` din type=cycle ar fi mereu false) si a campului
+`alerts_in_cases` (orchestrator.py, cycle_metrics.py, pas-10-12.md). Toate raman in stash/patch.
