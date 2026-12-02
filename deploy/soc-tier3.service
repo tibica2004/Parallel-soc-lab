@@ -11,17 +11,24 @@ WorkingDirectory=/home/tiberiu/lab
 EnvironmentFile=/home/tiberiu/lab/soc.env
 Environment=PYTHONUNBUFFERED=1
 # Tier 3 nu executa nimic pe hosturi. SHADOW_MODE fortat oricum, ca la orchestrator.
-# Patru pasi independenti ('-' = esecul unuia nu ii opreste pe ceilalti), in ordinea:
+# Patru pasi independenti, in ordinea:
 #  1. ciclul regulilor: oprirea celor zgomotoase vine inaintea oricarei reguli noi;
 #  2. incidente: grupare + naratiune, scrise in soc-incidents (deschide, nu inchide);
 #  3. reguli noi din goluri, in shadow; lanturile deja trimise la model se sar;
 #  4. vanatoare: 2 tehnici ATT&CK (cele vanate cel mai demult), max 3 cazuri la
 #     Tier 2 (shadow), acoperirea (si cea negativa) in soc-hunts.
+# Esecul unui pas NU ii opreste pe ceilalti (ruleaza toti patru), dar unitatea iese cu 1 daca
+# macar unul a esuat. Inainte fiecare pas era o linie `ExecStart=-...`: unitatea nu putea ajunge
+# niciodata "failed", deci un Tier 3 care esua in fiecare ora era invizibil (OnFailure nu pornea,
+# soc-absence nu avea ce vedea). `$$f` = `$f` pentru shell (systemd ar inlocui `$f` cu o variabila
+# de mediu). Fiecare pas pastreaza SHADOW_MODE=true fortat in comanda.
 # Fisierele JSON merg in data/tier3 (ignorat de git), nu in results/.
-ExecStart=-/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once --ciclu-reguli --scrie-kibana --iesire data/tier3
-ExecStart=-/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once --ore 24 --scrie --iesire data/tier3
-ExecStart=-/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once --reguli --ore 24 --doar-noi --scrie-kibana --iesire data/tier3
-ExecStart=-/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once --vanatoare --scrie --iesire data/tier3
+ExecStart=/bin/sh -c 'f=0; \
+  /usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once --ciclu-reguli --scrie-kibana --iesire data/tier3 || f=1; \
+  /usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once --ore 24 --scrie --iesire data/tier3 || f=1; \
+  /usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once --reguli --ore 24 --doar-noi --scrie-kibana --iesire data/tier3 || f=1; \
+  /usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once --vanatoare --scrie --iesire data/tier3 || f=1; \
+  exit $$f'
 TimeoutStartSec=50min
 Nice=5
 # Intarire comuna: sistem de fisiere read-only in afara de ReadWritePaths, fara privilegii noi.

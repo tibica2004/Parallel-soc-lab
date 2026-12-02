@@ -287,8 +287,9 @@ def test_main_hash_doar_la_10_minute_si_esecul_escaladeaza(monkeypatch, hashes):
     out[A.reader.ReaderCommand.CANARY_HASH] = A.reader.ReaderError("DENIED de gate")
     for fn in ("check_services", "check_fleet_server", "check_backup", "check_canary", "check_streams",
                "check_orchestrator_cycles", "check_llm_probe", "check_es_health",
-               "check_suricata_rules"):
+               "check_suricata_rules", "check_timer_units", "check_cycle_failures"):
         monkeypatch.setattr(A, fn, lambda *a, **k: None)
+    monkeypatch.setattr(A, "TARGETS_ABSENT_FILE", "/nu/exista/targets-absent")   # gazdele sunt "prezente" aici
     monkeypatch.setattr(A, "_es", lambda: FakeES())
     monkeypatch.setattr(A, "write_heartbeat", lambda m, run: seen.append(run))
     monkeypatch.setattr(A, "_client", lambda var, req: FakeES())
@@ -472,3 +473,215 @@ def test_canary_host_intra_prin_params(monkeypatch):
     A.check_canary(_ES(), run)
     assert "host.name == ?" in seen["query"] and 'web-prod" OR true' not in seen["query"]
     assert seen["params"] == ['web-prod" OR true']
+
+
+# --- faza 28: gazdele-tinta absente, unitatile programate, ciclurile esuate ---------------------
+
+def _main_cu_tot_inlocuit(monkeypatch, tmp_path, absent: bool):
+    """main() cu fiecare verificare inlocuita de una care isi noteaza numele; intoarce (cod, nume, puls)."""
+    called, beats = [], []
+    for fn in ("check_services", "check_fleet_server", "check_agent", "check_backup", "check_canary",
+               "check_streams", "check_suricata_rules", "check_canary_hash", "check_cron_hash",
+               "check_orchestrator_cycles", "check_cycle_failures", "check_llm_probe", "check_es_health",
+               "check_timer_units", "check_key_rotation", "check_restore_test"):
+        monkeypatch.setattr(A, fn, lambda *a, _n=fn, **k: called.append(_n))
+    marker = tmp_path / "targets-absent"
+    if absent:
+        marker.touch()
+    monkeypatch.setattr(A, "TARGETS_ABSENT_FILE", str(marker))
+    monkeypatch.setattr(A, "_es", lambda: FakeES())
+    met = FakeES()
+    monkeypatch.setattr(A, "_client", lambda var, req: met)
+
+    class T(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.replace(minute=10)                  # minutul verificarilor lente si al hash-urilor
+    monkeypatch.setattr(A, "datetime", T)
+    rc = A.main()
+    beats = [d for i, d in met.indexed if d.get("type") == "integrity_check"]
+    return rc, called, beats
+
+
+WEB_PROD_CHECKS = {"check_agent", "check_backup", "check_canary", "check_streams", "check_suricata_rules",
+                   "check_canary_hash", "check_cron_hash", "check_restore_test"}
+
+
+def test_gazdele_absente_nu_mai_pagineaza_verificarile_web_prod(monkeypatch, tmp_path, izolat, caplog):
+    import logging
+    with caplog.at_level(logging.INFO, logger="soc.absence"):
+        rc, called, beats = _main_cu_tot_inlocuit(monkeypatch, tmp_path, absent=True)
+    assert rc == 0 and not WEB_PROD_CHECKS & set(called)
+    # ce priveste es-node-1 ruleaza in continuare
+    assert {"check_services", "check_fleet_server", "check_timer_units", "check_orchestrator_cycles",
+            "check_cycle_failures", "check_llm_probe", "check_es_health", "check_key_rotation"} <= set(called)
+    assert beats[-1]["targets_absent"] is True and beats[-1]["result"] == "ok" and izolat == []
+    assert len([r for r in caplog.records if "declarate absente" in r.getMessage()]) == 1   # o singura linie
+
+
+def test_cu_gazdele_prezente_verificarile_web_prod_ruleaza(monkeypatch, tmp_path):
+    rc, called, beats = _main_cu_tot_inlocuit(monkeypatch, tmp_path, absent=False)
+    assert rc == 0 and WEB_PROD_CHECKS <= set(called) and "targets_absent" not in beats[-1]
+
+
+def test_interfata_de_etichetare_e_printre_serviciile_urmarite(monkeypatch):
+    assert "soc-label-ui" in A.SERVICES
+    monkeypatch.setattr(A, "SERVICES", ["soc-label-ui"])
+    monkeypatch.setattr(A.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "failed\n"})())
+    inc = FakeES()
+    run = _run(inc)
+    A.check_services(run)
+    assert run.kinds == ["service_down:soc-label-ui"] and "Interfata de etichetare" in inc.indexed[0][1]["detail"]
+
+
+def test_parse_timer_units():
+    assert A.parse_timer_units(A.TIMER_UNITS_DEFAULT) == [("soc-tier3", 180), ("soc-learn", 180),
+                                                          ("soc-learn-guard", 20), ("soc-learn-gold", 1560)]
+    assert A.parse_timer_units("") == [] and A.parse_timer_units(" , ") == []
+    # intrarile gresite sunt sarite, cele bune raman (numele nu ajunge niciodata intr-un shell)
+    assert A.parse_timer_units("soc-x:10, rau:5, soc-y, soc-z:abc, soc-w:0, soc-a;rm:5, ../x:1,soc-b:7") == \
+        [("soc-x", 10), ("soc-b", 7)]
+
+
+def test_last_success_ts():
+    ok = {"LoadState": "loaded", "ActiveState": "inactive", "Result": "success", "ExecMainStatus": "0",
+          "ExecMainExitTimestamp": "@1796212800"}
+    assert A.last_success_ts(ok) == 1796212800
+    for change in ({"ActiveState": "failed"}, {"ActiveState": "activating"}, {"Result": "exit-code"},
+                   {"Result": "timeout"}, {"ExecMainStatus": "1"}, {"ExecMainExitTimestamp": ""},
+                   {"ExecMainExitTimestamp": "n/a"}, {"ExecMainExitTimestamp": "@0"}):
+        assert A.last_success_ts(ok | change) is None, change
+
+
+def _units(monkeypatch, tmp_path, units="soc-learn:180"):
+    monkeypatch.setattr(A, "TIMER_UNITS", units)
+    monkeypatch.setattr(A, "UNITS_STATE", str(tmp_path / "units.json"))
+
+
+def _props(ts, **k):
+    return {"LoadState": "loaded", "ActiveState": "inactive", "Result": "success", "ExecMainStatus": "0",
+            "ExecMainExitTimestamp": f"@{int(ts)}" if ts else ""} | k
+
+
+def test_unitate_cu_rulare_reusita_recenta_e_ok_si_tinuta_minte(monkeypatch, tmp_path):
+    import json
+    _units(monkeypatch, tmp_path)
+    run = _run()
+    t = NOW.timestamp() - 30 * 60
+    A.check_timer_units(run, show=lambda u: _props(t), boot=lambda n: None)
+    assert run.kinds == [] and run.ages["unit_soc-learn"] == 30.0
+    assert json.loads((tmp_path / "units.json").read_text())["soc-learn"]["ok"] == t
+    # rularea urmatoare esueaza: ultima REUSITA ramane cea tinuta minte, deci inca nu e alerta
+    run2 = A.Run(NOW + timedelta(minutes=60), FakeES())
+    A.check_timer_units(run2, show=lambda u: _props(t + 3600, ActiveState="failed", Result="exit-code"),
+                        boot=lambda n: None)
+    assert run2.kinds == [] and run2.ages["unit_soc-learn"] == 90.0
+
+
+def test_unitate_care_esueaza_mereu_ajunge_alerta(monkeypatch, tmp_path):
+    _units(monkeypatch, tmp_path)
+    t = NOW.timestamp() - 30 * 60
+    A.check_timer_units(_run(), show=lambda u: _props(t), boot=lambda n: None)
+    inc = FakeES()
+    run = A.Run(NOW + timedelta(minutes=200), inc)
+    A.check_timer_units(run, show=lambda u: _props(t + 9000, ActiveState="failed", Result="exit-code"),
+                        boot=lambda n: None)
+    assert run.kinds == ["unit_stale:soc-learn"]
+    doc = inc.indexed[0][1]
+    assert doc["kind"] == "unit_stale" and doc["threshold_min"] == 180 and "Result=exit-code" in doc["detail"]
+
+
+def test_unitate_noua_nu_pagineaza_pe_loc_ci_dupa_un_prag_fara_reusita(monkeypatch, tmp_path):
+    _units(monkeypatch, tmp_path)
+    never = lambda u: _props(None)                                           # noqa: E731
+    run = _run()
+    A.check_timer_units(run, show=never, boot=lambda n: None)
+    assert run.kinds == [] and run.ages["unit_soc-learn"] == 0.0             # abia urmarita
+    run2 = A.Run(NOW + timedelta(minutes=181), FakeES())
+    A.check_timer_units(run2, show=never, boot=lambda n: None)
+    assert run2.kinds == ["unit_stale:soc-learn"]                            # timer oprit / nu a rulat niciodata
+
+
+def test_timpul_cat_masina_a_fost_oprita_nu_se_numara(monkeypatch, tmp_path):
+    _units(monkeypatch, tmp_path)
+    t = NOW.timestamp() - 30 * 60
+    A.check_timer_units(_run(), show=lambda u: _props(t), boot=lambda n: None)
+    later = NOW + timedelta(days=2)                                          # masina oprita doua zile
+    run = A.Run(later, FakeES())
+    A.check_timer_units(run, show=lambda u: _props(None), boot=lambda n: n - 120)   # pornita acum 2 min
+    assert run.kinds == [] and run.ages["unit_soc-learn"] == 2.0
+    run2 = A.Run(later + timedelta(minutes=200), FakeES())
+    A.check_timer_units(run2, show=lambda u: _props(None), boot=lambda n: n - 202 * 60)
+    assert run2.kinds == ["unit_stale:soc-learn"]                            # nici dupa pornire nu a rulat
+
+
+def test_unitate_neinstalata_si_stare_necitibila(monkeypatch, tmp_path):
+    _units(monkeypatch, tmp_path, "soc-learn:180,soc-tier3:180")
+    (tmp_path / "units.json").write_text("{stricat")                         # fisier de stare stricat: se reface
+
+    def show(u):
+        if u == "soc-learn":
+            return {"LoadState": "not-found", "ActiveState": "inactive"}
+        raise TimeoutError("systemctl")
+    run = _run()
+    A.check_timer_units(run, show=show, boot=lambda n: None)
+    assert run.kinds == ["unit_stale:soc-learn", "check_failed:unit_soc-tier3"] and run.failed
+    monkeypatch.setattr(A, "TIMER_UNITS", "")
+    run2 = _run()
+    A.check_timer_units(run2, show=show)
+    assert run2.kinds == [] and not run2.failed                              # lista goala = verificare oprita
+
+
+def test_unit_show_cere_momentele_ca_secunde_si_nu_trece_prin_shell(monkeypatch):
+    seen = []
+
+    def fake(argv, **k):
+        seen.append((argv, k))
+        return type("R", (), {"stdout": "LoadState=loaded\nActiveState=inactive\nResult=success\n"
+                                          "ExecMainStatus=0\nExecMainExitTimestamp=@1796212800\n"})()
+    monkeypatch.setattr(A.subprocess, "run", fake)
+    assert A.last_success_ts(A.unit_show("soc-learn")) == 1796212800
+    argv, k = seen[0]
+    assert argv[:4] == ["systemctl", "show", "soc-learn.service", "--timestamp=unix"] and "shell" not in k
+
+
+class _CycleES:
+    def __init__(self, docs):
+        self.docs, self.calls = docs, []
+
+    def search(self, **k):
+        self.calls.append(k)
+        return {"hits": {"hits": [{"_source": d} for d in self.docs]}}
+
+
+def test_cycle_failures_pur():
+    assert A.cycle_failures([]) == (0, 0, "")
+    assert A.cycle_failures([{"error": None, "consecutive_failures": 0}, {}]) == (0, 0, "")     # si documente vechi
+    docs = [{"error": "TimeoutError: es:9200 secret", "consecutive_failures": 4}, {"error": "X: y", "consecutive_failures": 3}]
+    assert A.cycle_failures(docs) == (4, 2, "TimeoutError")
+    assert A.cycle_failures([{"consecutive_failures": True}, None, {"consecutive_failures": "5"}]) == (0, 0, "")
+
+
+def test_sirul_de_cicluri_esuate_e_critic(izolat):
+    inc = FakeES()
+    run = _run(inc)
+    es = _CycleES([{"error": "TimeoutError: detalii interne", "consecutive_failures": 3},
+                   {"error": "TimeoutError: x", "consecutive_failures": 2}])
+    A.check_cycle_failures(es, run)
+    assert run.kinds == ["orchestrator_failing:cycle_streak"]
+    doc = inc.indexed[0][1]
+    assert doc["severity"] == "critical" and "TimeoutError" in doc["detail"] and "detalii interne" not in doc["detail"]
+    q = es.calls[0]
+    assert q["source"] == ["@timestamp", "error", "consecutive_failures"] and q["size"] == A.CYCLE_ERROR_WINDOW
+    assert {"term": {"type.keyword": "cycle"}} in q["query"]["bool"]["filter"]
+
+
+def test_cicluri_esuate_intermitent_si_cicluri_sanatoase():
+    run = _run()
+    ok, bad = {"error": None, "consecutive_failures": 0}, {"error": "ValueError: x", "consecutive_failures": 1}
+    A.check_cycle_failures(_CycleES([ok, bad, ok, bad, ok, bad]), run)
+    assert run.kinds == ["orchestrator_failing:cycle_errors"]
+    for docs in ([ok] * 10, [bad, ok, ok, bad], [], [{}] * 5):            # un esec izolat nu pagineaza
+        run2 = _run()
+        A.check_cycle_failures(_CycleES(docs), run2)
+        assert run2.kinds == [], docs

@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import fnmatch
 import hashlib
+import re
 import json
 import os
 import shutil
@@ -378,6 +379,15 @@ def test_unitatile_din_depozit():
         assert "ProtectHome=yes" not in text and "ProtectHome=tmpfs" not in text, u.name   # aplicatia sta in /home
         if u.name != "soc-notify-failure@.service":
             assert "OnFailure=soc-notify-failure@%n.service" in text, u.name
+    # orchestratorul: refuzurile de pornire (2 configurare, 3 prompturi, 4 SOC_PIPELINE) nu se reiau in
+    # bucla; 5 (pozitia necitibila, ES inca nepornit) ramane cu repornire. O singura linie ExecStart.
+    assert "\nRestartPreventExitStatus=2 3 4\n" in orch and "\nRestart=on-failure\n" in orch
+    assert len(re.findall(r"^ExecStart=", orch, re.M)) == 1
+    pre = "\nExecStartPre=/home/tiberiu/lab/venv/bin/python -B deploy/soc-syntax-check.py\n"
+    assert pre in orch and orch.index(pre) < orch.index("\nExecStart=")
+    ui = (REPO_ROOT / "deploy" / "soc-label-ui.service").read_text()
+    assert pre in ui and "\nRestartPreventExitStatus=2\n" in ui
+    assert "\nExecStart=/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python label_ui.py\n" in ui
     # unitatile care cer gazda-tinta se sar curat cand omul o declara absenta
     for name in ("soc-backup-pull.service", "soc-backup-restore-test.service", "soc-static.service"):
         assert "ConditionPathExists=!/home/tiberiu/lab/data/targets-absent" in (REPO_ROOT / "deploy" / name).read_text()
@@ -406,3 +416,54 @@ def test_soc_env_example_fara_comentarii_la_sfarsit_de_linie():
            if re.match(r"^(# ?)?[A-Z][A-Z0-9_]*=.*\s#", line)]
     assert bad == []
     assert not re.search(r"^SHADOW_MODE=", (REPO_ROOT / "soc.env.example").read_text(), re.M)
+
+
+def test_tier3_ruleaza_toti_pasii_dar_esecul_unuia_se_vede(tmp_path):
+    """Inainte: patru linii `ExecStart=-...` — unitatea nu putea esua, deci un Tier 3 stricat era invizibil."""
+    text = (REPO_ROOT / "deploy" / "soc-tier3.service").read_text()
+    assert not re.search(r"^ExecStart=-", text, re.M) and len(re.findall(r"^ExecStart=", text, re.M)) == 1
+    py = "/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once "
+    assert text.count(py) == 4 and text.count("python tier3.py") == 4          # fiecare pas cu shadow fortat
+    m = re.search(r"^ExecStart=/bin/sh -c '(.*?)'$", text, re.M | re.S)
+    assert m and "$$f" in m.group(1) and "$f" not in m.group(1).replace("$$f", "")
+    # semantica: acelasi script, cu pasii inlocuiti de un martor care isi noteaza rularea
+    script = m.group(1).replace("\\\n", " ").replace("$$", "$")
+    stub = tmp_path / "pas"
+    stub.write_text('#!/bin/sh\necho "$3" >> "$LOG"\n[ "$3" != "$FAIL" ]\n')
+    stub.chmod(0o755)
+    script = script.replace("/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python", str(stub))
+    for fail, rc in (("", 0), ("--ciclu-reguli", 1), ("--vanatoare", 1)):
+        log = tmp_path / f"log{rc}{fail}"
+        r = subprocess.run(["/bin/sh", "-c", script], env={"LOG": str(log), "FAIL": fail, "PATH": "/usr/bin:/bin"},
+                           capture_output=True, text=True, timeout=30)
+        assert r.returncode == rc, r.stderr
+        assert log.read_text().split() == ["--ciclu-reguli", "--ore", "--reguli", "--vanatoare"]   # toti patru
+
+
+def test_verificarea_de_sintaxa_nu_scrie_nimic_si_prinde_editarea_gresita(tmp_path):
+    check = REPO_ROOT / "deploy" / "soc-syntax-check.py"
+    # depozitul real trece
+    r = subprocess.run([sys.executable, "-B", str(check), str(REPO_ROOT)], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    app = tmp_path / "lab"
+    (app / "elasticlab" / "apps").mkdir(parents=True)
+    (app / "orchestrator.py").write_text("x = 1\n")
+    (app / "elasticlab" / "apps" / "bun.py").write_text("def f():\n    return 1\n")
+    before = sorted(str(p.relative_to(app)) for p in app.rglob("*"))
+    for d in [app, *[p for p in app.rglob("*") if p.is_dir()]]:
+        d.chmod(0o555)                                       # ca sub ProtectSystem=strict: nimic de scris
+    try:
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+        r = subprocess.run([sys.executable, "-B", str(check)], cwd=app, env=env, capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stderr
+        assert sorted(str(p.relative_to(app)) for p in app.rglob("*")) == before      # niciun __pycache__
+    finally:
+        for d in [app, *[p for p in app.rglob("*") if p.is_dir()]]:
+            d.chmod(0o755)
+    (app / "elasticlab" / "apps" / "rau.py").write_text("def f():\n\treturn 1\n        return 2\n")
+    (app / "elasticlab" / "apps" / "rau2.py").write_text("if x ==:\n    pass\n")
+    r = subprocess.run([sys.executable, "-B", str(check), str(app)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and "rau.py:" in r.stderr and "rau2.py:1:" in r.stderr and "NU porneste" in r.stderr
+    assert not list(app.rglob("__pycache__"))
+    r = subprocess.run([sys.executable, "-B", str(check), str(tmp_path)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and "nu e radacina aplicatiei" in r.stderr           # director gresit: nu trece tacut

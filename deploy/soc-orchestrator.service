@@ -14,9 +14,19 @@ Environment=PYTHONUNBUFFERED=1
 # `env` seteaza variabila chiar la executie, dupa ce fisierul a fost incarcat,
 # deci nicio valoare din soc.env nu o poate schimba. Iesirea din shadow cere
 # modificarea deliberata a acestei linii.
+# Inaintea pornirii: fiecare fisier .py al aplicatiei se compileaza in memorie (nu scrie nimic:
+# sistemul de fisiere e read-only aici). O editare de mana gresita opreste pornirea cu fisierul si
+# linia in jurnal; unitatea reincearca la RestartSec, deci porneste singura dupa ce fisierul e reparat.
+ExecStartPre=/home/tiberiu/lab/venv/bin/python -B deploy/soc-syntax-check.py
 ExecStart=/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python orchestrator.py --loop --interval 120 --sweep-every 30 --hunt-limit 5 --limit 50
 Restart=on-failure
 RestartSec=30
+# Coduri cu care orchestratorul REFUZA sa porneasca si pe care o repornire nu le rezolva (cere
+# omul): 2 = configurare gresita, 3 = prompturile nu corespund manifestului, 4 = SOC_PIPELINE
+# invalid. Fara linia asta unitatea repornea la 30 s la nesfarsit. Unitatea ajunge "failed":
+# OnFailure anunta, iar soc-absence o vede cazuta. Codul 5 (pozitia din soc-state nu se poate
+# citi: Elasticsearch inca nu a pornit) NU e aici: acolo repornirea e exact ce trebuie.
+RestartPreventExitStatus=2 3 4
 # Pasul 7 / G7. Watchdog: orchestratorul trimite WATCHDOG=1 (sdnotify.py) dupa fiecare alerta,
 # investigatie si ciclu; fara semnal 15 min -> systemd il omoara si Restart=on-failure il
 # reporneste. 900 s, nu 300: ciclurile masurate sub harness ajung la ~12 min.
