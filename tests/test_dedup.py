@@ -1,6 +1,8 @@
 """Deduplicarea: persistenta, expirarea si marcarea doar dupa succes."""
 import types
 
+import pytest
+
 import orchestrator
 from schemas import Verdict
 import state
@@ -63,11 +65,15 @@ def test_save_load_dus_intors(monkeypatch):
     assert state.load_seen() == [("k1", 1.0), ("k2", 2.5)]
 
 
-def test_load_esec_lista_goala(monkeypatch):
+def test_load_esec_urca_nu_devine_lista_goala(monkeypatch):
+    """Inainte: orice esec -> []; dupa un reboot (ES inca nepornit) memoria de deduplicare pornea
+    goala si primul save_seen o suprascria pe cea salvata. Lipsa documentului ramane []
+    (tests/test_runtime_robustete.py)."""
     def boom():
         raise RuntimeError("ES cazut")
     monkeypatch.setattr(state, "_writer", boom)
-    assert state.load_seen() == []
+    with pytest.raises(RuntimeError):
+        state.load_seen()
 
 
 def test_load_ignora_intrari_stricate(monkeypatch):

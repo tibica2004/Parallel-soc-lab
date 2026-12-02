@@ -14,6 +14,8 @@ ROLES = {
     "static_triage": {"temperature": 0.0, "max_tokens": 1200, "timeout": 120},
 }
 
+LLM_MAX_RETRIES = max(0, min(5, int(os.environ.get("LLM_MAX_RETRIES", "2"))))
+
 NO_THINK = "\n\n/no_think"
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 _JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
@@ -34,6 +36,10 @@ def get_llm(role: str, json_schema: dict | None = None) -> ChatOpenAI:
         base_url=base_url(role),
         api_key="local", temperature=cfg["temperature"],
         max_tokens=cfg["max_tokens"], timeout=cfg.get("timeout", 300),
+        # Reincercarile clientului, explicit (inainte: implicitul bibliotecii, tot 2). Marginite:
+        # un tunel care clipeste se reia, un model blocat nu tine firul mai mult de 3 x timeout
+        # (plafonul per caz din degraded.py taie oricum asteptarea orchestratorului).
+        max_retries=LLM_MAX_RETRIES,
         # Pasul 8.1: samanta fixa si top_p=1 -> doua rulari identice dau acelasi raspuns
         # (Ollama respecta seed pe API-ul compatibil OpenAI). Temperaturile per rol raman cele
         # masurate: hunt_b=0.7 e intentionat (erori decorelate A/B, faza 7).

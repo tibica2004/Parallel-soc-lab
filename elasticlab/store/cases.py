@@ -148,9 +148,21 @@ def client():
 
 
 def load(es, chain_id: str) -> CaseRecord | None:
+    """Cazul, sau None daca NU EXISTA (ori documentul salvat nu mai trece validarea).
+
+    O eroare de citire (timeout, 503, 403) urca la apelant. Inainte, orice exceptie insemna "nu
+    exista": upsert_from_verdict deschidea un caz nou si save() il scria peste cel vechi (acelasi
+    _id), stergand verdictele anterioare si inchiderea facuta de om. Orchestratorul prinde eroarea
+    in jurul scrierii cazului (auditul e deja scris)."""
+    from elasticsearch import NotFoundError
+    from pydantic import ValidationError
     try:
-        return CaseRecord.model_validate(es.get(index=INDEX, id=chain_id)["_source"])
-    except Exception:  # noqa: BLE001 — lipsa sau invalid: se deschide unul nou
+        src = es.get(index=INDEX, id=chain_id)["_source"]
+    except NotFoundError:
+        return None
+    try:
+        return CaseRecord.model_validate(src)
+    except ValidationError:      # document vechi / stricat: se deschide unul nou (ca inainte)
         return None
 
 

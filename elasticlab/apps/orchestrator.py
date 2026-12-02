@@ -45,10 +45,14 @@ memorie, si nu atinge pozitia serviciului:
 from __future__ import annotations
 
 import argparse
+import collections
+import hashlib
 import os
+import signal
 import time
+import traceback
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 # Faza 26: cheia de deduplicare, gruparea, plafonul si cheile vazute stau in intake.grouping
 # (mutate, nu rescrise); raman importabile de aici sub aceleasi nume.
@@ -68,8 +72,9 @@ from elasticlab.core import tracing
 from elasticlab.core.escalation import EscalationDecision, should_escalate
 from elasticlab.contracts.schemas import EscalationReason
 from elasticlab.core.policy import decide, shadow_mode
-from elasticlab.store.state import load_cursor, load_seen, save_cursor, save_seen, window_end
-from elasticlab.store import writer
+from elasticlab.store.state import (StateConfigError, load_cursor, load_seen, save_cursor, save_seen,
+                                     window_end)
+from elasticlab.store import esread, writer
 from elasticlab.bus.factory import make_bus
 from elasticlab.contracts.messages import AlertRef, CazDeInvestigat, DecizieCascada, RezumatTier2
 
@@ -77,7 +82,7 @@ from elasticsearch import Elasticsearch
 
 ES = Elasticsearch(
     os.environ.get("ES_URL", "http://localhost:9200"),
-    api_key=os.environ.get("ES_READONLY_API_KEY") or os.environ["ES_API_KEY"],
+    api_key=esread.read_api_key(),
     request_timeout=60,
 )
 
@@ -143,7 +148,6 @@ def fetch_alerts_between(since, until, limit: int) -> list[dict]:
 
 def fetch_new_alerts(minutes: int, limit: int) -> list[dict]:
     """Varianta manuala: ultimele N minute, fara pozitie."""
-    from datetime import datetime, timezone, timedelta
     now = datetime.now(timezone.utc)
     return fetch_alerts_between(now - timedelta(minutes=minutes), now, limit)
 
@@ -223,6 +227,30 @@ def with_evidence(verdict, refs):
 _trace_warned = False
 _metrics_warned = False
 
+ERR_CHARS = 300
+
+
+def _err(e: BaseException) -> str:
+    """Eroarea pentru jurnal: tipul + inceputul mesajului, pe un rand. Mesajul unei exceptii poate
+    cita corpul unui raspuns (ES, model), adica text controlat de atacator si oricat de lung."""
+    return f"{type(e).__name__}: {' '.join(str(e).split())[:ERR_CHARS]}"
+
+
+# Esecurile efectelor secundare (urme, cazuri, metrici, salvarea cheilor vazute...) nu opresc
+# ciclul si se anunta in jurnal o singura data; inainte nu se vedeau NICAIERI altundeva, deci
+# puteau dura saptamani. Acum se numara si ajung in documentul type=cycle (`side_errors`).
+_SIDE_ERRORS: collections.Counter = collections.Counter()
+
+
+def _side_error(kind: str) -> None:
+    _SIDE_ERRORS[kind] += 1
+
+
+def take_side_errors() -> dict[str, int]:
+    out = dict(_SIDE_ERRORS)
+    _SIDE_ERRORS.clear()
+    return out
+
 
 def _metrics_snapshot() -> None:
     """Instantaneu de metrici in soc-metrics (metrics.py), pentru dashboard-ul din
@@ -235,6 +263,7 @@ def _metrics_snapshot() -> None:
         docs = metrics.compute_and_write(WRITER, datetime.now(timezone.utc), days=1)
         print(f"  [metrici] instantaneu scris ({len(docs)} documente)", flush=True)
     except Exception as e:
+        _side_error("metrics_snapshot")
         if not _metrics_warned:
             print(f"  [metrici] instantaneul a esuat: {type(e).__name__} "
                   f"(se reincearca la urmatorul interval, fara alte mesaje)", flush=True)
@@ -250,6 +279,7 @@ def persist_trace(doc: dict) -> None:
     try:
         writer.index_trace(WRITER, doc)
     except Exception as e:
+        _side_error("trace")
         if not _trace_warned:
             print(f"  [trasare] scrierea in {TRACES_IDX} a esuat: {type(e).__name__} "
                   f"(urmele nu se salveaza pana se rezolva)", flush=True)
@@ -343,7 +373,8 @@ def persist(verdict, narrative: str, decision, started, finished, extra: dict | 
     try:
         _upsert_case(verdict, finished, extra or {}, escalation, plan)
     except Exception as e:  # noqa: BLE001
-        print(f"    [caz nescris, audit scris] {type(e).__name__}: {e}", flush=True)
+        _side_error("case")
+        print(f"    [caz nescris, audit scris] {_err(e)}", flush=True)
 
     # 0.4: pagineaza omul DOAR pentru escaladarile critice (momeala/senzor/detectie
     # nativa). Merge si in shadow (vrei sa stii ca s-a atins momeala, chiar fara actiune).
@@ -356,7 +387,8 @@ def persist(verdict, narrative: str, decision, started, finished, extra: dict | 
                                        rule_name=(extra or {}).get("rule_name"),
                                        shadow=decision.shadow_mode)
     except Exception as e:
-        print(f"    [notificare esuata, audit scris] {e}", flush=True)
+        _side_error("notify")
+        print(f"    [notificare esuata, audit scris] {type(e).__name__}", flush=True)
 
 
 _CASES_ES = None
@@ -417,7 +449,92 @@ def _save_seen(seen: BoundedSeen) -> None:
     try:
         save_seen(seen.entries())
     except Exception as e:
-        print(f"  [dedup] salvare esuata: {e}", flush=True)
+        _side_error("seen_save")
+        print(f"  [dedup] salvare esuata: {_err(e)}", flush=True)
+
+
+# Salvarea cheilor vazute IN TIMPUL lotului. Inainte se salvau doar la sfarsit: un proces omorat
+# la mijlocul unui ciclu lung (masurat: pana la 12 min; OOM, watchdog, SIGKILL la oprire, reboot)
+# rejudeca dupa repornire toate cazurile ciclului -> verdicte, audit si paginari duble.
+# Activ doar pentru obiectul `seen` al serviciului (run_positioned): rularea manuala nu atinge
+# cheile salvate.
+SEEN_CHECKPOINT_S = 30.0
+_CKPT: dict = {"seen": None, "at": 0.0}
+
+
+def _checkpoint_seen(seen: BoundedSeen) -> None:
+    if _CKPT["seen"] is not seen:
+        return
+    now = time.monotonic()
+    if now - _CKPT["at"] >= SEEN_CHECKPOINT_S:
+        _CKPT["at"] = now
+        _save_seen(seen)
+
+
+# Un caz al carui verdict/audit NU s-a putut scrie. Inainte: un rand in jurnal si cursorul trecea
+# mai departe, deci alerta era pierduta definitiv, fara nicio urma in indici (contrar "esecul
+# escaladeaza, nu inchide"). Acum cursorul ramane la cea mai veche alerta nescrisa si cazul se
+# reia la ciclul urmator. Un caz care esueaza de RECORD_MAX_RETRIES ori in timp ce alte cazuri se
+# scriu (document "otravit", nu ES cazut) e abandonat cu paginarea omului, ca sa nu tina cursorul
+# pe loc la nesfarsit.
+RECORD_MAX_RETRIES = int(os.environ.get("RECORD_MAX_RETRIES", "3"))
+_RECORD_RETRIES: collections.OrderedDict[str, int] = collections.OrderedDict()
+_RECORD_RETRIES_MAX = 1000
+
+
+def _ts(v) -> datetime | None:
+    try:
+        t = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def _record_failed(stats: dict | None, key: str, members: list[dict], entity: str,
+                   e: BaseException) -> None:
+    print(f"  [EROARE la inregistrare, ar escalada la om; se reia] {entity[:300]}: {_err(e)}", flush=True)
+    if stats is None:
+        return
+    stats["fail_record_error"] = stats.get("fail_record_error", 0) + 1
+    first = min((t for t in (_ts(_g(a, "@timestamp")) for a in members) if t), default=None)
+    stats.setdefault("_record_failed", []).append((key, first, entity))
+
+
+def cursor_hold(target: datetime, stats: dict, seen: BoundedSeen) -> datetime:
+    """Unde are voie sa ajunga cursorul cand unele cazuri nu s-au putut inregistra: cel mult la
+    cea mai veche alerta nescrisa (interogarea e `gte`, cazurile deja scrise se recunosc ca
+    vazute). Cazurile care au epuizat reincercarile sunt abandonate (paginare + marcate vazute)."""
+    failed = stats.pop("_record_failed", [])
+    if not failed:
+        return target
+    # Nimic nu s-a putut scrie in acest ciclu = problema e a scrierii (ES, cheie, index blocat),
+    # nu a unui caz anume: nu se abandoneaza nimic, cursorul asteapta.
+    systemic = not (stats.get("total", 0) or stats.get("flood_cases", 0))
+    hold = None
+    for key, first, entity in failed:
+        n = _RECORD_RETRIES.get(key, 0) + 1
+        _RECORD_RETRIES[key] = n
+        _RECORD_RETRIES.move_to_end(key)
+        while len(_RECORD_RETRIES) > _RECORD_RETRIES_MAX:
+            _RECORD_RETRIES.popitem(last=False)
+        if first is None or (not systemic and n >= RECORD_MAX_RETRIES):
+            _RECORD_RETRIES.pop(key, None)
+            seen.add(key)
+            stats["record_abandoned"] = stats.get("record_abandoned", 0) + 1
+            print(f"  [ABANDONAT dupa {n} incercari de inregistrare, omul e anuntat] {entity[:300]}",
+                  flush=True)
+            notify.notify_human(
+                "Caz NEINREGISTRAT: verdictul nu s-a putut scrie",
+                f"{entity[:300]}\n{n} incercari esuate; cazul nu are verdict in verdicts-history / "
+                "soc-audit. Vezi jurnalul soc-orchestrator si alerta in Kibana.",
+                severity="critical", dedup_minutes=60, host="es-node-1",
+                dedup_key="record:" + hashlib.sha256(key.encode()).hexdigest()[:16])
+            continue
+        hold = first if hold is None else min(hold, first)
+    if hold is None or hold >= target:
+        return target
+    print(f"  [cursor] tinut la {hold.isoformat()} (cazuri neinregistrate, se reiau)", flush=True)
+    return hold
 
 
 def _record(kind: str, entity: str, v, narrative: str, t0, extra=None, escalation=None,
@@ -475,7 +592,7 @@ class HuntRunner:
                 except degraded.CaseTimeout:
                     failure = degraded.FailureKind.CASE_TIMEOUT
                 except Exception as e:
-                    print(f"  [EROARE] {entity}: {e}", flush=True)
+                    print(f"  [EROARE] {entity[:300]}: {_err(e)}", flush=True)
                     self.model_ok = degraded.llm_healthy("hunt")
                     failure = (degraded.FailureKind.PROCESSING_ERROR if self.model_ok
                                else degraded.FailureKind.MODEL_UNAVAILABLE)
@@ -506,7 +623,7 @@ def finding_pair_refs(f) -> list:
         return pair_event_refs(f.entity_id, d["parent"], d["child"], window_hours=2,
                                at=getattr(f, "observed_at", None))
     except Exception as e:
-        print(f"  [dovezi sweep] {type(e).__name__}: {e}", flush=True)
+        print(f"  [dovezi sweep] {_err(e)}", flush=True)
         return []
 
 
@@ -520,6 +637,7 @@ def process_findings(findings, seen, limit: int, model_ok: bool = True) -> None:
     done = 0
     over: list = []
     for f in findings:
+        degraded.check_stop()
         sdnotify.watchdog()
         k = dedup_key_finding(f)
         if k in seen:
@@ -535,9 +653,12 @@ def process_findings(findings, seen, limit: int, model_ok: bool = True) -> None:
             # Marcat DOAR dupa succes: un esec nu are voie sa scoata cazul din lucru.
             if failure is None:
                 seen.add(k)
+                _checkpoint_seen(seen)
         except Exception as e:
-            # Nici auditul nu s-a putut scrie (ex. Elasticsearch cazut).
-            print(f"  [EROARE la inregistrare, ar escalada la om] {entity}: {e}", flush=True)
+            # Nici auditul nu s-a putut scrie (ex. Elasticsearch cazut). Nemarcat: se reia la
+            # sweep-ul urmator (cat timp perechea nu a intrat in baseline).
+            _side_error("finding_record")
+            print(f"  [EROARE la inregistrare, ar escalada la om] {entity[:300]}: {_err(e)}", flush=True)
     # R9: bugetul de investigatii epuizat escaladeaza, nu pierde. Cu baseline-ul glisant, un
     # finding nemarcat intra in baseline la sweep-ul urmator si nu mai revine niciodata
     # (masurat 2026-10-30: 9 sweep-uri peste limita in 7 zile, pana la 511 findings pierdute).
@@ -548,7 +669,8 @@ def process_findings(findings, seen, limit: int, model_ok: bool = True) -> None:
                     escalation=degraded.backlog_escalation(), refs=list(f.evidence_refs))
             seen.add(k)
         except Exception as e:
-            print(f"  [EROARE la inregistrare, ar escalada la om] {entity}: {e}", flush=True)
+            _side_error("finding_record")
+            print(f"  [EROARE la inregistrare, ar escalada la om] {entity[:300]}: {_err(e)}", flush=True)
     if over:
         print(f"  FINDINGS peste buget: {len(over)} escaladate la om fara model", flush=True)
 
@@ -566,9 +688,11 @@ def flood_narrative(fc) -> str:
 def process_floods(floods, seen, stats: dict | None = None) -> None:
     """Faza 26: un incident de potop = UN verdict scris de cod (undetermined + escalate_human,
     motiv `flood`), cu referinte la primele CASE_MAX_REFS alerte si contorul tuturor. Marcat
-    vazut doar dupa ce s-a scris; altfel se reemite la ciclul urmator (nu se pierde)."""
+    vazut doar dupa ce s-a scris; altfel cursorul ramane la prima lui alerta (cursor_hold) si
+    incidentul se reemite la ciclul urmator (nu se pierde)."""
     from elasticlab.contracts.schemas import EscalationReason
     for fc in floods:
+        degraded.check_stop()
         sdnotify.watchdog()
         entity = f"{fc.host} · {fc.rule} (potop de la {fc.source}, {len(fc.members)} alerte)"
         try:
@@ -583,8 +707,7 @@ def process_floods(floods, seen, stats: dict | None = None) -> None:
             if stats is not None:
                 stats["flood_cases"] = stats.get("flood_cases", 0) + 1
         except Exception as e:
-            print(f"  [EROARE la inregistrarea potopului, se reia la ciclul urmator] {entity}: {e}",
-                  flush=True)
+            _record_failed(stats, fc.key, fc.members, entity, e)
 
 
 def intake_cycle(since, until, seen, cap: int, flood: FloodTracker, *, max_alerts: int,
@@ -626,6 +749,7 @@ def _integrity_watch(now: datetime) -> None:
                                 severity="critical", dedup_key="integrity:checker_down",
                                 dedup_minutes=30, host="es-node-1")
     except Exception as e:
+        _side_error("integrity_watch")
         if not _integrity_warned:
             print(f"  [integritate] verificarea pulsului a esuat: {type(e).__name__} "
                   f"(se reincearca, fara alte mesaje)", flush=True)
@@ -644,12 +768,29 @@ def _run_legacy(since, until, seen, stats: dict, args, cycle: int, stamp: str) -
           + (f" (+{left} ramase pentru ciclul urmator)" if left else ""), flush=True)
     fast_ok = degraded.llm_healthy("fast") if alerts else True
     last_ts = process_alerts(alerts, seen, stats, model_ok=fast_ok, t2_limit=args.t2_limit)
-    _save_seen(seen)
-    if (left or len(fetched) >= max(args.fetch_limit, args.limit)) and last_ts:
+    target = until           # fereastra golita (sau goala): avansam
+    full = len(fetched) >= max(args.fetch_limit, args.limit)
+    if (left or full) and last_ts:
         # fereastra nu s-a golit: continuam exact de la ultima alerta consumata
-        save_cursor(datetime.fromisoformat(last_ts.replace("Z", "+00:00")))
-    else:
-        save_cursor(until)   # fereastra golita (sau goala): avansam
+        target = _ts(last_ts) or since
+        if full and not left and target <= since:
+            # O pagina intreaga cu ACELASI @timestamp ca pozitia, consumata toata: interogarea
+            # `gte` ar reciti la nesfarsit aceeasi pagina si SOC-ul ar ramane pe loc (calea veche
+            # nu pagineaza). Se trece cu 1 ms mai departe; alertele cu acel @timestamp de dincolo
+            # de pagina raman necitite, deci omul e anuntat. SOC_PIPELINE=intake nu are limita asta.
+            target = since + timedelta(milliseconds=1)
+            _side_error("cursor_stall")
+            print(f"  [cursor] BLOCAJ evitat: {len(fetched)} alerte cu acelasi @timestamp "
+                  f"({since.isoformat()}); cursorul sare 1 ms", flush=True)
+            notify.notify_human(
+                "Orchestratorul: pagina plina de alerte cu acelasi @timestamp",
+                f"{len(fetched)} alerte la {since.isoformat()} (--fetch-limit). Cursorul a sarit 1 ms; "
+                "alertele de la acel moment aflate dincolo de pagina NU au fost judecate. "
+                "Verifica-le in Kibana; SOC_PIPELINE=intake pagineaza.",
+                severity="critical", dedup_key="cursor:stall", dedup_minutes=60, host="es-node-1")
+    target = cursor_hold(target, stats, seen)
+    _save_seen(seen)
+    save_cursor(target)
     return alerts
 
 
@@ -683,17 +824,75 @@ def _run_intake(since, until, seen, stats: dict, flood: FloodTracker, args, cycl
     process_alerts(plan.alerts, seen, stats, model_ok=fast_ok, t2_limit=args.t2_limit,
                    notified=notified)
     process_floods(plan.floods, seen, stats)
-    _save_seen(seen)
-    save_cursor(adapter.next_cursor(since, until, plan.last_ts, acct.amanate, acct.trunchiat))
     stats["intake"] = acct.model_dump()
+    target = cursor_hold(adapter.next_cursor(since, until, plan.last_ts, acct.amanate, acct.trunchiat),
+                         stats, seen)
+    _save_seen(seen)
+    save_cursor(target)
     return plan.alerts
+
+
+STATE_WAIT_S = float(os.environ.get("STATE_WAIT_S", "300"))
+FAIL_STREAK_NOTIFY = 3          # atatea cicluri esuate la rand -> omul e anuntat
+
+
+def wait_for_state(load=None, *, wait_s: float | None = None, step_s: float = 5.0,
+                   clock=time.monotonic) -> list[tuple[str, float]]:
+    """Cheile vazute, asteptand Elasticsearch la pornire (dupa un reboot ES-ul din Docker porneste
+    dupa serviciu). Reincearca pana la `wait_s`, apoi ridica ultima eroare: orchestratorul iese cu
+    cod != 0 si systemd il reporneste (Restart=on-failure), in loc sa porneasca cu memoria de
+    deduplicare goala si sa o suprascrie pe cea salvata."""
+    load = load or load_seen
+    wait_s = STATE_WAIT_S if wait_s is None else wait_s
+    deadline = clock() + wait_s
+    warned = False
+    while True:
+        try:
+            return load()
+        except Exception as e:
+            if isinstance(e, StateConfigError) or clock() >= deadline:
+                raise                       # cheie lipsa (configurare) sau timp epuizat
+            if not warned:
+                print(f"[pornire] soc-state nu raspunde ({type(e).__name__}); astept Elasticsearch "
+                      f"cel mult {wait_s:.0f} s", flush=True)
+                warned = True
+            if degraded.STOP.wait(step_s):
+                raise degraded.Shutdown()
+
+
+def _on_stop_signal(signum, frame) -> None:
+    # Doar steagul: fara print / I/O in handler (poate intrerupe o scriere in acelasi flux).
+    degraded.STOP.set()
 
 
 def run_positioned(args) -> int:
     """Mod autonom. La fiecare ciclu: alertele de la pozitie pana la (acum - lag),
     apoi, la fiecare `sweep_every` cicluri, sweep-ul pe calea lenta. O eroare
-    intr-un ciclu (Elasticsearch cazut, model indisponibil) nu opreste bucla."""
-    seen = BoundedSeen(entries=load_seen())
+    intr-un ciclu (Elasticsearch cazut, model indisponibil) nu opreste bucla.
+
+    Oprire (SIGTERM/SIGINT): cazul in lucru e abandonat fara verdict (nemarcat, deci reluat la
+    repornire), cheile vazute se salveaza, cursorul NU se muta, procesul iese cu 0."""
+    degraded.STOP.clear()
+    previous = {}
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            previous[sig] = signal.signal(sig, _on_stop_signal)
+        except ValueError:               # nu suntem pe firul principal (teste): fara handler
+            pass
+    try:
+        return _run_loop(args)
+    except degraded.Shutdown:
+        print("[oprire] semnal primit inainte de primul ciclu; ies", flush=True)
+        return 0
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, old)
+        _CKPT["seen"] = None
+
+
+def _run_loop(args) -> int:
+    seen = BoundedSeen(entries=wait_for_state())
+    _CKPT.update(seen=seen, at=time.monotonic())
     print(f"[dedup] {len(seen)} chei incarcate din soc-state", flush=True)
     mode = pipeline()
     flood = FloodTracker()
@@ -702,13 +901,16 @@ def run_positioned(args) -> int:
              if mode == "intake" else ""), flush=True)
     sdnotify.ready()
     tracing.take_llm_totals()        # porneste de la zero (verificarile de pornire pot fi apelat deja modelul)
+    take_side_errors()
     cycle = 0
+    fail_streak = 0
     while True:
         cycle += 1
         started = datetime.now(timezone.utc)
         stamp = started.strftime("%Y-%m-%d %H:%M:%S")
-        alerts, stats, run_sweep, cycle_error = [], {}, False, None
+        alerts, stats, run_sweep, cycle_error, stopping = [], {}, False, None, False
         try:
+            degraded.check_stop()
             since, until = load_cursor(), window_end()
             stats = {"total": 0, "escalated": 0, "no_model": 0}
             if mode == "intake":
@@ -731,9 +933,26 @@ def run_positioned(args) -> int:
                 process_findings(run_full_sweep(1), seen, args.hunt_limit,
                                  model_ok=degraded.llm_healthy("hunt"))
                 _save_seen(seen)
+        except degraded.Shutdown:
+            # Cursorul nu s-a mutat (se muta doar dupa lot); cazurile deja scrise sunt in `seen`.
+            stopping = True
+            _save_seen(seen)
         except Exception as e:
-            cycle_error = f"{type(e).__name__}: {str(e)[:120]}"
-            print(f"[{stamp}] EROARE in ciclul {cycle}: {e} — continui", flush=True)
+            cycle_error = _err(e)[:160]
+            tb = traceback.extract_tb(e.__traceback__)
+            where = f"{os.path.basename(tb[-1].filename)}:{tb[-1].lineno} in {tb[-1].name}" if tb else "?"
+            print(f"[{stamp}] EROARE in ciclul {cycle}: {_err(e)} [{where}] — continui", flush=True)
+            if stats:                    # eroare dupa citirea pozitiei: cazurile deja scrise nu se rejudeca
+                _save_seen(seen)
+
+        fail_streak = fail_streak + 1 if cycle_error else 0
+        if cycle_error and (fail_streak == FAIL_STREAK_NOTIFY or fail_streak % 30 == 0):
+            # absence_check vede doar ca documentele type=cycle exista, nu ca ciclurile esueaza.
+            notify.notify_human(
+                f"Orchestratorul: {fail_streak} cicluri esuate la rand",
+                f"ultima eroare: {cycle_error.split(':', 1)[0]}; alertele NU sunt judecate. "
+                "Vezi `journalctl -u soc-orchestrator` (randurile `EROARE in ciclul`).",
+                severity="critical", dedup_key="cycle:failing", dedup_minutes=60, host="es-node-1")
 
         # Pasul 7: un document type=cycle per ciclu (dashboard + absence_check). Nu arunca.
         doc = cycle_metrics.build_cycle_doc(
@@ -742,8 +961,16 @@ def run_positioned(args) -> int:
             llm=tracing.take_llm_totals(), backlog=bool(stats.get("backlog")),
             sweep_ran=bool(run_sweep), interval_s=args.interval)
         doc["error"] = cycle_error
+        doc["consecutive_failures"] = fail_streak
         doc["prompt_set"] = PROMPT_SET or _prompt_set()
         doc["pipeline"] = mode
+        if stopping:
+            doc["interrupted"] = True
+        side = take_side_errors()
+        if side:
+            doc["side_errors"] = side        # efecte secundare esuate in acest ciclu, pe tip
+        if stats.get("record_abandoned"):
+            doc["record_abandoned"] = int(stats["record_abandoned"])
         if "cascade" in stats:
             doc["cascade"] = stats["cascade"]           # faza 24: pasii cascadei in acest ciclu
         if "intake" in stats:
@@ -752,11 +979,19 @@ def run_positioned(args) -> int:
         err = cycle_metrics.write(WRITER, doc)
         if err:
             print(f"  [metrici ciclu] nescrise: {err}", flush=True)
-        sdnotify.watchdog()
+        # Watchdog-ul se hraneste la sfarsit DOAR dupa un ciclu dus la capat. Un ciclu esuat nu e
+        # semn de viata: daca toate esueaza 15 min (WatchdogSec), systemd reporneste serviciul
+        # (client blocat, mediu schimbat); pingurile per caz raman pentru ciclurile lungi.
+        if cycle_error is None and not stopping:
+            sdnotify.watchdog()
 
-        if not args.loop:
+        if stopping or not args.loop:
             break
-        time.sleep(args.interval)
+        if degraded.STOP.wait(args.interval):
+            stopping = True
+            break
+    if stopping:
+        print("[oprire] SIGTERM: chei vazute salvate, cursor nemutat; ies curat", flush=True)
     return 0
 
 
@@ -917,6 +1152,7 @@ def process_alerts(alerts: list[dict], seen: BoundedSeen, stats: dict | None = N
         print("  MODEL CAZUT: alertele escaladeaza fara verdict de model", flush=True)
     fast = None
     for k, members in groups:
+        degraded.check_stop()        # SIGTERM: iesire curata intre cazuri (restul se reiau)
         sdnotify.watchdog()          # un lot lung (Tier 2) nu trebuie sa para blocaj
         a = members[0]
         rule = _g(a, "kibana.alert.rule.name")
@@ -972,7 +1208,7 @@ def process_alerts(alerts: list[dict], seen: BoundedSeen, stats: dict | None = N
                     except degraded.CaseTimeout:
                         failure = degraded.FailureKind.CASE_TIMEOUT
                     except Exception as e:
-                        print(f"  [EROARE] {entity}: {e}", flush=True)
+                        print(f"  [EROARE] {entity[:300]}: {_err(e)}", flush=True)
                         # Model cazut in mijlocul lotului? Restul lotului nu mai asteapta
                         # cate un timeout fiecare: trece direct pe modul degradat.
                         model_ok = degraded.llm_healthy("fast")
@@ -1013,23 +1249,31 @@ def process_alerts(alerts: list[dict], seen: BoundedSeen, stats: dict | None = N
                              **({"notified_at_intake": True} if notified and k in notified else {})},
                             escalation=esc, failure=failure, trace=tr,
                             refs=[alert_ref(x) for x in members[:CASE_MAX_REFS]], tier2=tier2)
-                if cdec is not None:
-                    BUS.publish("cascada.decizie", DecizieCascada(
-                        decision=cdec, chain_id=v.chain_id, alert_count=max(1, len(members)),
-                        alert_refs=[AlertRef(**x["_soc_ref"]) for x in members[:CASE_MAX_REFS]
-                                    if (x.get("_soc_ref") or {}).get("index") and (x.get("_soc_ref") or {}).get("id")],
-                        event_at=_event_at(a), final_classification=v.classification.value,
-                        escalated=esc.escalate))
-                # Alerta e rezolvata: fie judecata, fie escaladata la om ca esec.
+                # Alerta e rezolvata (verdict + audit scrise): fie judecata, fie escaladata la om ca
+                # esec. Marcata INAINTE de efectele secundare ale cascadei: o eroare acolo nu are
+                # voie sa retrimita cazul prin model si sa-i dubleze verdictul.
                 seen.add(k)
+                _RECORD_RETRIES.pop(k, None)
+                _checkpoint_seen(seen)
+                if cdec is not None:
+                    try:
+                        BUS.publish("cascada.decizie", DecizieCascada(
+                            decision=cdec, chain_id=v.chain_id, alert_count=max(1, len(members)),
+                            alert_refs=[AlertRef(**x["_soc_ref"]) for x in members[:CASE_MAX_REFS]
+                                        if (x.get("_soc_ref") or {}).get("index") and (x.get("_soc_ref") or {}).get("id")],
+                            event_at=_event_at(a), final_classification=v.classification.value,
+                            escalated=esc.escalate))
+                    except Exception as e:  # noqa: BLE001 — grupul/eticheta sunt efecte secundare
+                        _side_error("cascade_publish")
+                        print(f"  [cascada] decizia nu a ajuns pe magistrala: {_err(e)}", flush=True)
                 if stats is not None:
                     stats["total"] += 1
                     stats["escalated"] += int(esc.escalate)
                     stats["no_model"] = stats.get("no_model", 0) + int(v.model_id == "none")
                     stats["tier2_skipped"] = stats.get("tier2_skipped", 0) + int(tier2 == "skipped_budget")
         except Exception as e:
-            # Nici auditul nu s-a putut scrie: nemarcat, dar cursorul trece mai departe.
-            print(f"  [EROARE la inregistrare, ar escalada la om] {entity}: {e}")
+            # Nici auditul nu s-a putut scrie: nemarcat, iar cursorul ramane la el (cursor_hold).
+            _record_failed(stats, k, members, entity, e)
             print()
             continue
         if tier2 == "investigated":
@@ -1044,9 +1288,32 @@ def process_alerts(alerts: list[dict], seen: BoundedSeen, stats: dict | None = N
                 BUS.publish("tier2.caz", CazDeInvestigat(case=case, entity=entity[:600], bucket_id=bid))
             except Exception as e:
                 # Cazul ramane escaladat la om din Tier 1; Tier 2 doar n-a putut adauga nimic.
-                print(f"  [EROARE Tier 2, cazul ramane escaladat la om] {entity}: {e}", flush=True)
+                if stats is not None:
+                    stats["fail_tier2_error"] = stats.get("fail_tier2_error", 0) + 1
+                print(f"  [EROARE Tier 2, cazul ramane escaladat la om] {entity[:300]}: {_err(e)}", flush=True)
         print()
     return last_ts
+
+
+def startup_problems(args, env=None) -> list[str]:
+    """Ce impiedica serviciul sa porneasca, citit din mediu si din argumente. Pur.
+    Fara verificarea asta, o cheie lipsa aparea abia ca `EROARE in ciclul N`, la nesfarsit."""
+    env = os.environ if env is None else env
+    out: list[str] = []
+    if not (env.get("ES_WRITER_API_KEY") or "").strip():
+        out.append("ES_WRITER_API_KEY lipseste: pozitia (soc-state), verdictele si auditul nu se pot scrie")
+    for var, default in (("ES_URL", "http://localhost:9200"), ("LLM_BASE_URL", "http://localhost:11434/v1")):
+        url = (env.get(var) or default).strip()
+        if not url.startswith(("http://", "https://")):
+            out.append(f"{var} nu e o adresa http(s)")
+    for name, lo, hi in (("interval", 1, 86_400), ("limit", 0, 10_000), ("fetch_limit", 1, 10_000),
+                         ("t2_limit", 0, 10_000), ("hunt_limit", 0, 10_000),
+                         ("sweep_every", 0, 1_000_000), ("metrics_every", 0, 1_000_000),
+                         ("intake_page", 1, 10_000), ("intake_max", 1, 1_000_000)):
+        v = getattr(args, name, None)
+        if v is not None and not (lo <= v <= hi):
+            out.append(f"--{name.replace('_', '-')}={v} in afara intervalului [{lo}, {hi}]")
+    return out
 
 
 def main() -> int:
@@ -1084,6 +1351,14 @@ def main() -> int:
                                 severity="critical", dedup_key="pipeline:unknown",
                                 dedup_minutes=60, host="es-node-1")
             return 4
+        bad_cfg = startup_problems(args)
+        if bad_cfg:
+            msg = "; ".join(bad_cfg) + ". Orchestratorul NU porneste."
+            print(f"[pornire] REFUZ: {msg}", flush=True)
+            notify.notify_human("Orchestratorul refuza sa porneasca: configurare", msg,
+                                severity="critical", dedup_key="startup:config",
+                                dedup_minutes=60, host="es-node-1")
+            return 2
         # Pasul 8.2: un prompt schimbat fara bump de versiune (prompts/MANIFEST.json) -> refuz.
         ok, bad, pset = prompts.verify()
         if not ok:
@@ -1095,7 +1370,14 @@ def main() -> int:
                                 dedup_minutes=60, host="es-node-1")
             return 3
         print(f"[prompturi] la zi, prompt_set={pset}", flush=True)
-        return run_positioned(args)
+        print(f"[pornire] shadow={shadow_mode()} pipeline={mode} interval={args.interval}s "
+              f"limit={args.limit} t2_limit={args.t2_limit} scriere={'da' if WRITER is not None else 'NU'}",
+              flush=True)
+        try:
+            return run_positioned(args)
+        except Exception as e:  # noqa: BLE001 — pornire esuata (ex. soc-state de necitit): mesaj clar, cod != 0
+            print(f"[pornire] ESEC: {_err(e)}. Orchestratorul iese (systemd il reporneste).", flush=True)
+            return 5
 
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     mode = ("SCRIE audit+verdicte" if WRITER is not None else "DRY-RUN, nu scrie nimic")
