@@ -24,8 +24,14 @@ nu au sudo si nici contul elastic, deci nimic de mai jos nu a fost rulat pe gazd
       "Aplicarea in productie"): omul decide care se pastreaza (scoaterea `sdnotify.ready()`, a ordonarii
       restantei si a `stats["backlog"]` schimba comportamentul si pica un test).
 - [ ] Interfata de etichetare sub systemd (`deploy/soc-label-ui.service`): opresti intai procesul pornit de mana.
-- [ ] `absence_check` verifica in continuare backup-ul, canarul si fluxurile web-prod: cat timp gazdele
-      lipsesc, alertele de absenta sunt asteptate. De hotarat ce verificari se opresc (variabilele `ABSENCE_*`).
+      Daca `LABEL_UI_USERS` e setata, verifica-i intrarile inainte (o intrare gresita opreste acum pornirea,
+      cod 2); daca `ABSENCE_SERVICES` e setata explicit in soc.env, adauga `soc-label-ui`.
+- [x] `absence_check` si gazdele sterse: cu `data/targets-absent` (pus de `TARGET_HOSTS=absent ... config`)
+      verificarile web-prod nu mai pagineaza (faza 28). De verificat pe gazda dupa instalare.
+- [ ] Faza 28, de verificat pe gazda (nimic din ea nu a rulat acolo; `docs/pasi/pas-28.md`, "Ce are de
+      facut omul"): prima ora a unitatilor `soc-tier3` (esueaza acum vizibil daca un pas esueaza),
+      `soc-learn*`, liniile `unitatea ...: reusita acum` din `journalctl -u soc-absence`, un caz inchis de
+      proba in `/cases` (documentul din `soc-cases` ramane `closed`, cu verdictele neschimbate).
 - [ ] `KIBANA_TIER3_API_KEY`: `deploy/kibana/tier3_access.py` o scrie in `env.sh`; serviciile citesc
       `soc.env`. Pe es-node-1 e deja in ambele; pe o gazda noua se copiaza de mana.
 
@@ -68,6 +74,12 @@ Refacerea: `docs/migrare.md`, `deploy/web-prod/README.md`, `deploy/benign-gen/se
 
 ## 5. Datorii de cod (nu blocheaza productia)
 
+- [ ] Intrarile vechi din `LABEL_UI_USERS` (`nume:sare:hash`, 200 000 de iteratii) merg in continuare, dar
+      nu se re-hash-uiesc singure: de regenerat cu `python3 label_ui.py --hash-parola NUME` (600 000).
+- [ ] Timpul pana la prima privire pe caz, impartit pe severitate, cu p95 si numarul de termene depasite
+      (`ops/metrics.py`): coada din `/cases` arata termenul, dar metrica zilnica nu il masoara inca.
+- [ ] `ops/readiness.py`, criteriul c5, nu numara alertele noi `orchestrator_failing` / `unit_stale`.
+- [ ] `soc-state` (cursorul) se scrie fara control de concurenta: o singura instanta de orchestrator.
 - [ ] Fisierele subtiri din radacina (`orchestrator.py`, `fast_path.py`, ... 55 in total,
       `elasticlab/_compat.py`): toate au inca un folosit (ExecStart, Makefile sau teste care importa pe
       numele vechi). Se scot cand testele trec pe `elasticlab.*`.

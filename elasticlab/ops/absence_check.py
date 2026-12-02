@@ -35,6 +35,18 @@ soc-metrics; orchestratorul pagineaza daca pulsul lipseste (cine pazeste paznicu
      moarta (tunelul cazut il raporteaza sonda insasi, llm_probe.py).
      Citire cu ES_READER_API_KEY: ES_API_KEY nu are drept pe soc-metrics (403, masurat).
 
+  9. GAZDELE-TINTA ABSENTE (faza 28): cat exista data/targets-absent (pus de
+     `TARGET_HOSTS=absent bash deploy/install.sh config` dupa stergerea web-prod), verificarile
+     care privesc web-prod (backup, canar, fluxuri, reguli Suricata, agent Fleet, hash-uri,
+     testul de restore) NU ruleaza si NU pagineaza: o singura linie informativa in jurnal si
+     `targets_absent: true` in puls.
+ 10. UNITATILE PROGRAMATE (faza 28): Tier 3 si bucla de invatare (soc-tier3, soc-learn,
+     soc-learn-guard, soc-learn-gold). Din `systemctl show` (fara sudo): ultima rulare REUSITA
+     (tinuta minte in data/absence-units.json) mai veche decat pragul unitatii -> alerta.
+     Interfata de etichetare (soc-label-ui) e in lista serviciilor de la punctul 2.
+ 11. CICLURI ESUATE (faza 28): ultimul type=cycle are consecutive_failures >= prag, sau mai
+     multe cicluri recente au `error` -> orchestratorul ruleaza dar nu judeca alertele.
+
 Inca NU: starea agentului din Fleet API (cere o cheie Kibana cu fleet:read, creata de om).
 
 Iesire: 0 daca verificarile au rulat (chiar daca s-au gasit probleme), 1 daca o
@@ -43,6 +55,7 @@ verificare sau o scriere a esuat (ca journalul sa arate rosu).
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -66,7 +79,7 @@ log = logging.getLogger("soc.absence")
 BACKUP_MAX_AGE_H = float(os.environ.get("ABSENCE_BACKUP_MAX_AGE_H", "26"))
 CANARY_MAX_AGE_MIN = float(os.environ.get("ABSENCE_CANARY_MAX_AGE_MIN", "12"))
 CANARY_HOST = os.environ.get("CANARY_HOST", "web-prod")
-SERVICES = os.environ.get("ABSENCE_SERVICES", "soc-orchestrator,soc-llm-tunnel").split(",")
+SERVICES = os.environ.get("ABSENCE_SERVICES", "soc-orchestrator,soc-llm-tunnel,soc-label-ui").split(",")
 FLEET_STATUS_URL = os.environ.get("FLEET_STATUS_URL", "http://localhost:8220/api/status")
 INCIDENTS_IDX = "soc-incidents"
 METRICS_IDX = "soc-metrics"
@@ -94,6 +107,17 @@ KIBANA_URL = os.environ.get("KIBANA_URL", "http://localhost:5601")
 KIBANA_FLEET_API_KEY = os.environ.get("KIBANA_FLEET_API_KEY", "")
 AGENT_CHECKIN_MAX_MIN = float(os.environ.get("ABSENCE_AGENT_CHECKIN_MAX_MIN", "5"))
 _DATA = os.path.join(str(REPO_ROOT), "data")
+# Faza 28. Marcajul "gazdele-tinta lipsesc" (acelasi fisier care sare soc-backup-pull/-restore-test/-static).
+TARGETS_ABSENT_FILE = os.environ.get("SOC_TARGETS_ABSENT_FILE", os.path.join(_DATA, "targets-absent"))
+# Unitatile programate urmarite: "unitate:minute" = varsta maxima a ultimei rulari REUSITE.
+# Praguri: de ~3 ori perioada (soc-tier3 si soc-learn orar, garda la 5 min), 26 h pentru cea zilnica.
+# Gol = verificarea e oprita.
+TIMER_UNITS_DEFAULT = "soc-tier3:180,soc-learn:180,soc-learn-guard:20,soc-learn-gold:1560"
+TIMER_UNITS = os.environ.get("ABSENCE_TIMER_UNITS", TIMER_UNITS_DEFAULT)
+UNITS_STATE = os.environ.get("ABSENCE_UNITS_STATE", os.path.join(_DATA, "absence-units.json"))
+CYCLE_FAIL_STREAK = int(os.environ.get("ABSENCE_CYCLE_FAIL_STREAK", "3"))
+CYCLE_ERROR_COUNT = int(os.environ.get("ABSENCE_CYCLE_ERROR_COUNT", "3"))
+CYCLE_ERROR_WINDOW = 10      # cate cicluri recente (din ultimele 30 de minute) se privesc
 CANARY_REF = os.environ.get("INTEGRITY_CANARY_REF", os.path.join(_DATA, "canary.sha256"))
 CRON_STATE = os.environ.get("INTEGRITY_CRON_STATE", os.path.join(_DATA, "cron.sha256"))
 
@@ -132,6 +156,8 @@ class IntegrityKind(str, Enum):
     KEY_ROTATION_OVERDUE = "key_rotation_overdue"   # G8: chei nerotite la 90 de zile
     RESTORE_TEST_STALE = "restore_test_stale"       # B1: testul lunar de restore lipseste
     AGENT_UNHEALTHY = "agent_unhealthy"             # 3.4: agentul web-prod nu e online in Fleet
+    UNIT_STALE = "unit_stale"                       # faza 28: o unitate programata nu a mai reusit de mult
+    ORCHESTRATOR_FAILING = "orchestrator_failing"   # faza 28: ciclurile se termina cu eroare
 
 
 class IntegrityAlert(BaseModel):
@@ -159,6 +185,7 @@ class Run:
         self.kinds: list[str] = []
         self.ages: dict[str, float | None] = {}
         self.failed = False
+        self.targets_absent = False      # faza 28: verificarile web-prod sarite (data/targets-absent)
 
     def problem(self, kind: IntegrityKind, title: str, detail: str, *, severity: str,
                 host: str, subject: str, dedup_minutes: float,
@@ -347,6 +374,154 @@ def check_fleet_server(run: Run) -> None:
         log.info("fleet-server: HEALTHY")
 
 
+SERVICE_MEANING = {
+    "soc-orchestrator": "Creierul SOC nu mai ruleaza: alertele nu sunt judecate.",
+    "soc-llm-tunnel": "Tunelul spre modelul de limbaj e cazut: verdictele escaladeaza fara model.",
+    "soc-label-ui": "Interfata de etichetare e oprita: omul nu poate inchide cazuri si nu poate vota grupuri.",
+}
+
+
+def targets_absent() -> bool:
+    """Omul a declarat gazdele-tinta absente (data/targets-absent)."""
+    return os.path.exists(TARGETS_ABSENT_FILE)
+
+
+def parse_timer_units(raw: str) -> list[tuple[str, float]]:
+    """"unitate:minute,..." -> [(unitate, minute)]. Intrarile gresite sunt sarite cu un rand in
+    jurnal (o greseala in soc.env nu opreste celelalte verificari). Numele: doar soc-<litere/cifre/->."""
+    out: list[tuple[str, float]] = []
+    for part in (raw or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        name, _, mins = part.partition(":")
+        ok = name.startswith("soc-") and name.replace("-", "").isalnum() and len(name) <= 64
+        try:
+            limit = float(mins)
+        except ValueError:
+            ok = False
+        if not ok or not 0 < limit <= 60 * 24 * 60:
+            log.error("ABSENCE_TIMER_UNITS: intrarea %r e invalida, sarita", part[:80])
+            continue
+        out.append((name, limit))
+    return out
+
+
+def unit_show(unit: str) -> dict[str, str]:
+    """Proprietatile unitatii din `systemctl show` (fara sudo), cu momentele ca secunde Unix."""
+    out = subprocess.run(
+        ["systemctl", "show", f"{unit}.service", "--timestamp=unix", "-p", "LoadState", "-p", "ActiveState",
+         "-p", "Result", "-p", "ExecMainStatus", "-p", "ExecMainExitTimestamp"],
+        capture_output=True, text=True, timeout=10).stdout
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+def last_success_ts(props: dict[str, str]) -> float | None:
+    """Momentul (Unix) la care unitatea oneshot s-a terminat ULTIMA data cu succes, daca starea ei
+    de acum spune asta: inactiva, Result=success, cod 0, cu moment de iesire. Altfel None (ruleaza
+    chiar acum, a esuat, nu a rulat de la pornirea masinii). Pur."""
+    if props.get("ActiveState") != "inactive" or props.get("Result") != "success":
+        return None
+    if props.get("ExecMainStatus", "0") not in ("0", ""):
+        return None
+    raw = (props.get("ExecMainExitTimestamp") or "").strip().lstrip("@")
+    try:
+        ts = float(raw)
+    except ValueError:
+        return None
+    return ts if ts > 0 else None
+
+
+def _load_units_state() -> dict:
+    try:
+        with open(UNITS_STATE, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_units_state(state: dict) -> None:
+    tmp = UNITS_STATE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, sort_keys=True)
+    os.replace(tmp, UNITS_STATE)
+
+
+def boot_ts(now_ts: float) -> float | None:
+    """Momentul (Unix) al pornirii masinii, din /proc/uptime; None daca nu se poate citi."""
+    try:
+        with open("/proc/uptime", encoding="ascii") as f:
+            return now_ts - float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def check_timer_units(run: Run, show=unit_show, boot=boot_ts) -> None:
+    """Faza 28: Tier 3 si bucla de invatare. Un timer oprit, o unitate care esueaza la fiecare
+    rulare sau una neinstalata erau invizibile (OnFailure anunta un esec, nu o absenta).
+
+    systemd tine doar starea ULTIMEI rulari, asa ca ultima reusita se tine minte in UNITS_STATE:
+    `ok` = momentul ultimei reusite vazute, `seen` = de cand urmarim unitatea. Varsta se masoara de
+    la `ok`, iar pana la prima reusita vazuta de la `seen` (dupa instalare sau dupa stergerea
+    fisierului de stare nu se pagineaza pe loc, ci abia dupa un prag intreg fara nicio reusita).
+    Timpul cat masina a fost oprita nu se numara: varsta porneste cel mai devreme de la pornire."""
+    units = parse_timer_units(TIMER_UNITS)
+    if not units:
+        return
+    state, now_ts, changed = _load_units_state(), run.now.timestamp(), False
+    booted = boot(now_ts)
+    for unit, limit in units:
+        try:
+            props = show(unit)
+        except Exception as e:
+            run.problem(IntegrityKind.CHECK_FAILED, f"Absence-check: starea unitatii `{unit}` nu poate fi citita",
+                        f"systemctl show: {type(e).__name__}", severity="high", host="es-node-1",
+                        subject=f"unit_{unit}", dedup_minutes=60)
+            run.failed = True
+            continue
+        if props.get("LoadState") == "not-found":
+            run.problem(IntegrityKind.UNIT_STALE, f"Unitate neinstalata: {unit}",
+                        f"`systemctl show {unit}.service` = not-found. Instaleaz-o cu "
+                        "`bash deploy/install.sh systemd` sau scoate-o din ABSENCE_TIMER_UNITS.",
+                        severity="high", host="es-node-1", subject=unit, dedup_minutes=360)
+            continue
+        entry = state.get(unit) if isinstance(state.get(unit), dict) else {}
+        seen = entry.get("seen") if isinstance(entry.get("seen"), (int, float)) else None
+        ok = entry.get("ok") if isinstance(entry.get("ok"), (int, float)) else None
+        if seen is None or seen > now_ts:
+            seen = now_ts
+        got = last_success_ts(props)
+        if got is not None and got <= now_ts + 300 and (ok is None or got > ok):
+            ok = got
+        new = {"seen": seen} | ({"ok": ok} if ok is not None else {})
+        if new != entry:
+            state[unit], changed = new, True
+        ref = ok if ok is not None else seen
+        if booted is not None and ref < booted <= now_ts:
+            ref = booted
+        age = (now_ts - ref) / 60
+        run.ages[f"unit_{unit}"] = round(age, 1)
+        if age > limit:
+            shown = (f"ultima rulare reusita acum {age:.0f} min" if ok is not None
+                     else f"nicio rulare reusita in {age:.0f} min de urmarire")
+            run.problem(IntegrityKind.UNIT_STALE, f"Unitate programata fara rulare reusita: {unit}",
+                        f"{shown} (prag {limit:.0f} min). Stare acum: ActiveState="
+                        f"{props.get('ActiveState', '?')[:20]}, Result={props.get('Result', '?')[:20]}. "
+                        f"Verifica `systemctl status {unit}.timer {unit}.service`.",
+                        severity="high", host="es-node-1", subject=unit, dedup_minutes=360,
+                        age_min=round(age, 1), threshold_min=limit)
+            log.warning("unitatea %s: %s", unit, shown)
+        else:
+            log.info("unitatea %s: reusita acum %.0f min", unit, age)
+    if changed:
+        try:
+            _save_units_state(state)
+        except OSError as e:
+            log.error("starea unitatilor nu a putut fi scrisa (%s): %s", UNITS_STATE, e)
+            run.failed = True
+
+
 def check_services(run: Run) -> None:
     for svc in (s.strip() for s in SERVICES if s.strip()):
         try:
@@ -356,7 +531,8 @@ def check_services(run: Run) -> None:
             out = f"eroare: {e}"
         if out != "active":
             run.problem(IntegrityKind.SERVICE_DOWN, f"Serviciu cazut: {svc}",
-                        f"`systemctl is-active {svc}` = {out}. Creierul SOC sau tunelul LLM nu mai ruleaza.",
+                        f"`systemctl is-active {svc}` = {out[:80]}. "
+                        + SERVICE_MEANING.get(svc, "Un serviciu al SOC-ului nu mai ruleaza."),
                         severity="critical", host="es-node-1", subject=svc, dedup_minutes=30)
             log.warning("serviciu %s: %s", svc, out)
         else:
@@ -455,6 +631,44 @@ def check_orchestrator_cycles(es: Elasticsearch, run: Run) -> None:
                     "restanta creste. Model lent? Prea multe investigatii Tier 2?",
                     severity="high", host="es-node-1", subject="soc-orchestrator", dedup_minutes=60)
     log.info("orchestrator: ultimul ciclu acum %.1f min, %d lente in 10 min", age, slow)
+
+
+def cycle_failures(docs: list[dict]) -> tuple[int, int, str]:
+    """(sirul de esecuri al celui mai recent ciclu, cate din ciclurile date au `error`, clasa
+    ultimei erori) din documentele type=cycle, cele mai noi primele. Documentele scrise de un
+    orchestrator mai vechi nu au campurile: se citesc ca "fara eroare". Pur."""
+    def streak_of(d: dict) -> int:
+        v = d.get("consecutive_failures")
+        return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+    docs = [d for d in docs if isinstance(d, dict)]
+    errs = [str(d["error"]) for d in docs if d.get("error")]
+    # doar clasa erorii ("TimeoutError: ..." -> "TimeoutError"): mesajul poate purta date
+    last = errs[0].split(":", 1)[0].strip()[:60] if errs else ""
+    return (streak_of(docs[0]) if docs else 0), len(errs), last
+
+
+def check_cycle_failures(es: Elasticsearch, run: Run) -> None:
+    """Faza 28: orchestratorul scrie in fiecare type=cycle `error` si `consecutive_failures`.
+    Un serviciu "active" care scrie cicluri la timp dar esuate trecea de verificarea 7."""
+    r = es.search(index=METRICS_IDX, size=CYCLE_ERROR_WINDOW, sort=[{"@timestamp": "desc"}],
+                  source=["@timestamp", "error", "consecutive_failures"],
+                  query={"bool": {"filter": [{"term": {"type.keyword": "cycle"}},
+                                             {"range": {"@timestamp": {"gte": "now-30m"}}}]}})
+    docs = [h.get("_source") or {} for h in r["hits"]["hits"]]
+    streak, errors, last = cycle_failures(docs)
+    run.ages["cycle_fail_streak"] = float(streak)
+    if streak >= CYCLE_FAIL_STREAK:
+        run.problem(IntegrityKind.ORCHESTRATOR_FAILING, "Orchestratorul: cicluri esuate la rand",
+                    f"{streak} cicluri consecutive s-au terminat cu eroare (ultima: {last or '?'}); "
+                    "alertele NU sunt judecate. Vezi `journalctl -u soc-orchestrator` "
+                    "(randurile `EROARE in ciclul`).", severity="critical", host="es-node-1",
+                    subject="cycle_streak", dedup_minutes=60)
+    elif errors >= CYCLE_ERROR_COUNT:
+        run.problem(IntegrityKind.ORCHESTRATOR_FAILING, "Orchestratorul: cicluri esuate intermitent",
+                    f"{errors} din ultimele {len(docs)} cicluri (30 min) au eroare (ultima: {last or '?'}). "
+                    "Vezi `journalctl -u soc-orchestrator`.", severity="high", host="es-node-1",
+                    subject="cycle_errors", dedup_minutes=120)
+    log.info("orchestrator: sir de esecuri %d, %d cicluri cu eroare din %d", streak, errors, len(docs))
 
 
 def check_llm_probe(es: Elasticsearch, run: Run) -> None:
@@ -607,7 +821,7 @@ def write_heartbeat(metrics: Elasticsearch | None, run: Run) -> None:
         metrics.index(index=METRICS_IDX, document={
             "@timestamp": run.now.isoformat(), "type": "integrity_check",
             "result": "alert" if run.kinds else "ok", "kinds": run.kinds,
-            "ages_min": run.ages})
+            "ages_min": run.ages} | ({"targets_absent": True} if run.targets_absent else {}))
     except Exception as e:
         log.error("puls integrity_check nescris: %s", e)
         run.failed = True
@@ -616,10 +830,25 @@ def write_heartbeat(metrics: Elasticsearch | None, run: Run) -> None:
 def main() -> int:
     run = Run(datetime.now(timezone.utc), _client("ES_INCIDENTS_WRITER_API_KEY", False))
     # Verificarile locale ruleaza mereu, chiar daca ES e cazut.
+    run.targets_absent = absent = targets_absent()
+    if absent:
+        # O singura linie pe rulare, fara nicio pagina: omul a declarat gazdele sterse.
+        log.info("gazdele-tinta sunt declarate absente (%s): verificarile web-prod (backup, canar, "
+                 "fluxuri, reguli Suricata, agent Fleet, hash-uri, test de restore) sunt sarite",
+                 TARGETS_ABSENT_FILE)
     check_services(run)
+    try:
+        check_timer_units(run)
+    except Exception as e:
+        run.problem(IntegrityKind.CHECK_FAILED, "Absence-check: verificarea `unitati` a esuat",
+                    f"{type(e).__name__}: {str(e)[:200]}", severity="high", host="es-node-1",
+                    subject="check_unitati", dedup_minutes=30)
+        log.error("verificarea unitatilor a esuat: %s", e)
+        run.failed = True
     check_fleet_server(run)
     try:
-        check_agent(run)
+        if not absent:
+            check_agent(run)
     except Exception as e:
         run.problem(IntegrityKind.CHECK_FAILED, "Absence-check: verificarea `agent` a esuat",
                     f"Fleet API: {type(e).__name__}: {str(e)[:200]}", severity="high",
@@ -629,7 +858,8 @@ def main() -> int:
     # Verificarile lente (zile): o data la HASH_EVERY_MIN minute, ca hash-urile.
     if HASH_EVERY_MIN > 0 and run.now.minute % HASH_EVERY_MIN == 0:
         check_key_rotation(run)
-        check_restore_test(run)
+        if not absent:
+            check_restore_test(run)
     try:
         es = _es()
     except Exception as e:
@@ -639,8 +869,9 @@ def main() -> int:
                             host="es-node-1")
         log.error("ES init esuat: %s", e)
         return 1
-    for name, fn in (("backup", check_backup), ("canar", check_canary), ("fluxuri", check_streams),
-                     ("reguli_suricata", check_suricata_rules)):
+    web_prod = (("backup", check_backup), ("canar", check_canary), ("fluxuri", check_streams),
+                ("reguli_suricata", check_suricata_rules))
+    for name, fn in (() if absent else web_prod):
         try:
             fn(es, run)
         except Exception as e:
@@ -650,7 +881,7 @@ def main() -> int:
             log.error("verificarea %s a esuat: %s", name, e)
             run.failed = True
     # Hash-urile de pe web-prod (prin soc-reader) doar la fiecare HASH_EVERY_MIN minute.
-    if HASH_EVERY_MIN > 0 and run.now.minute % HASH_EVERY_MIN == 0:
+    if not absent and HASH_EVERY_MIN > 0 and run.now.minute % HASH_EVERY_MIN == 0:
         for name, fn in (("canar_hash", check_canary_hash), ("cron_hash", check_cron_hash)):
             try:
                 fn(run)
@@ -666,7 +897,8 @@ def main() -> int:
         log.error("ES_READER_API_KEY lipsa: verificarile orchestrator/sonda sarite")
         run.failed = True
     else:
-        for name, fn in (("orchestrator", check_orchestrator_cycles), ("sonda_llm", check_llm_probe)):
+        for name, fn in (("orchestrator", check_orchestrator_cycles), ("cicluri_esuate", check_cycle_failures),
+                         ("sonda_llm", check_llm_probe)):
             try:
                 fn(reader_es, run)
             except Exception as e:

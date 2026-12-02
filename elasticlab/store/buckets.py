@@ -114,9 +114,27 @@ VIEWS = ("queue", "decided", "all")
 LIST_FETCH = 2000
 
 
-def listing(es, pipeline: str | None = None, view: str = "all", size: int = LIST_FETCH) -> list[dict]:
+# Campurile de care au nevoie cifrele de ansamblu (core/feedback_stats, pagina pipeline-ului).
+# Raman pe dinafara exemplele, rezumatul Tier 2, valorile punctelor de decizie, istoricul deciziilor
+# asteptate si notele voturilor: pana la LIST_FETCH documente intregi pe pipeline insemnau zeci de
+# MB cititi si tinuti in memorie la fiecare recalculare.
+AGGREGATE_SOURCE = {
+    "includes": ["bucket_id", "pipeline", "dp_version", "count", "consensus", "consensus_votes",
+                 "cascade_closed", "control_samples", "votes_attack", "votes_benign", "votes",
+                 "override", "system", "first_seen", "last_seen", "labeled_at"],
+    "excludes": ["votes.notes"],
+}
+
+
+def listing_info(es, pipeline: str | None = None, view: str = "all", size: int | None = None,
+                 aggregate: bool = False) -> tuple[list[dict], dict]:
     """Faza 27: grupurile unui pipeline (sau toate), pentru pagina de feedback si pentru cifrele de
-    ansamblu. view: queue = fara decizie finala, decided = cu decizie, all. Cele mai recente primele."""
+    ansamblu. view: queue = fara decizie finala, decided = cu decizie, all. Cele mai recente primele.
+
+    `aggregate=True` cere doar campurile din AGGREGATE_SOURCE (cifrele de ansamblu). Al doilea
+    element spune ce s-a pierdut: `total` potriviri, `fetched` citite, `limit` plafonul cerut si
+    `truncated` (plafonul atins: cifrele sunt pe cele mai recente `fetched` grupuri, nu pe toate)."""
+    size = LIST_FETCH if size is None else size
     filt: list[dict] = []
     if view == "queue":
         filt.append({"terms": {"consensus": ["none", "tie"]}})
@@ -124,6 +142,15 @@ def listing(es, pipeline: str | None = None, view: str = "all", size: int = LIST
         filt.append({"terms": {"consensus": ["attack", "benign"]}})
     if pipeline:
         filt.append({"term": {"pipeline": pipeline}})
+    kw: dict = {"source": AGGREGATE_SOURCE} if aggregate else {}
     r = es.search(index=BUCKETS_IDX, size=size, query={"bool": {"filter": filt}},
-                  sort=[{"last_seen": "desc"}, {"bucket_id": "asc"}])
-    return [h["_source"] for h in r["hits"]["hits"]]
+                  sort=[{"last_seen": "desc"}, {"bucket_id": "asc"}], track_total_hits=True, **kw)
+    hits = r["hits"]["hits"]
+    total = total_hits(r, len(hits))
+    return [h["_source"] for h in hits], {"total": total, "fetched": len(hits), "limit": size,
+                                          "truncated": total > len(hits) or len(hits) >= size}
+
+
+def listing(es, pipeline: str | None = None, view: str = "all", size: int | None = None) -> list[dict]:
+    """Doar documentele (intregi); vezi listing_info."""
+    return listing_info(es, pipeline, view, size)[0]

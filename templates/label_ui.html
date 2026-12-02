@@ -302,7 +302,7 @@
     {% elif msg == "neconfirmat" %}<p class="err" role="alert">Revenirea NU s-a facut: bifeaza "confirm" langa modelul ales si apasa din nou.</p>
     {% elif msg == "esuat" %}<p class="err" role="alert">Operatia a esuat (model necunoscut, niciodata activ, hash nepotrivit, antrenare cazuta sau alta operatie pe modele in curs). Detaliile sunt in jurnalul serviciului.</p>{% endif %}
     {% if o.error %}<p class="err" role="alert">{{ o.error }}</p>{% endif %}
-    {% if o.truncated %}<p class="mut">Pipeline-ul are peste {{ o.list_fetch }} de grupuri: cifrele de mai jos sunt pe cele mai recente {{ o.list_fetch }}.</p>{% endif %}
+    {% if o.truncated %}<p class="mut">Pipeline-ul are {{ o.total_buckets if o.total_buckets and o.total_buckets > o.list_fetch else "cel putin " ~ o.list_fetch }} grupuri: cifrele de mai jos sunt doar pe cele mai recente {{ o.list_fetch }} (plafonul de citire).</p>{% endif %}
     <p class="mut">{{ o.p.description }}</p>
 
     <div class="kpis">
@@ -441,20 +441,26 @@
   {% elif view == "cases" %}
     {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
     {% if msg == "inchis" %}<p class="ok" role="status">Cazul a fost inchis.</p>
-    {% elif msg == "deja" %}<p class="mut" role="status">Cazul era deja inchis; prima inchidere a ramas neschimbata.</p>{% endif %}
+    {% elif msg == "deja" %}<p class="mut" role="status">Cazul era deja inchis; prima inchidere a ramas neschimbata.</p>
+    {% elif msg == "conflict" %}<p class="err" role="alert">Cazul se schimba chiar acum (orchestratorul ii adauga verdicte); inchiderea NU a fost scrisa. Incearca din nou.</p>{% endif %}
     <p class="filters">
       {% for s, n in [("escalated","la om"),("open","deschise"),("investigating","in investigare"),("closed","inchise"),("all","toate")] %}
         <a class="{{ 'on' if state == s else '' }}" href="/cases?state={{ s }}">{{ n }}</a>{% endfor %}
     </p>
-    <p class="mut">{{ total }} cazuri · inchiderea e DOAR a omului; verdictele raman in istoric</p>
+    <p class="mut">{{ total }} cazuri · inchiderea e DOAR a omului; verdictele raman in istoric
+      {% if state == "escalated" %}· ordonate de cod: severitate, motive critice, nivel, varsta (cel mai vechi intai){% endif %}
+      · termen (minute de la deschidere): critical {{ sla.critical }}, high {{ sla.high }}, medium {{ sla.medium }}, low {{ sla.low }}</p>
+    {% if queue_truncated %}<p class="err" role="alert">Coada are {{ total }} cazuri; sunt ordonate doar cele mai recent actualizate {{ queue_fetch }} (plafonul de citire). Cazuri mai vechi pot lipsi din aceasta lista.</p>{% endif %}
     <div class="wrap"><table class="tbl">
-      <tr><th>Actualizat (UTC)</th><th>Host · reguli</th><th>Stare / tier</th><th>Verdicte</th><th>Playbook</th><th>Inchide</th></tr>
+      <tr><th>Actualizat (UTC)</th><th>Host · reguli</th><th>Stare / tier</th><th>Varsta · termen</th><th>Verdicte</th><th>Playbook</th><th>Inchide</th></tr>
       {% for r in rows %}
       <tr>
         <td class="nowrap">{{ r.updated_at|cut(19) or "—" }}<br><span class="mut">{{ r.case_id|cut(8) }}</span></td>
         <td>{{ r.host or "—" }}{% if r.entity %} · {{ r.entity_type }} <b>{{ r.entity }}</b>{% endif %}<br><span class="mut">{{ r.rule_names | lst | join(", ") }}</span></td>
         <td><span class="pill">{{ r.state or "?" }}</span> T{{ r.current_tier if r.current_tier is defined else "?" }} · {{ r.severity or "—" }}
             {% if r.escalation_reasons | lst %}<br><span class="mut">{{ r.escalation_reasons | lst | join(", ") }}</span>{% endif %}</td>
+        <td class="nowrap">{% set pr = r._prio %}{% if pr and pr.age_min is not none %}{% if pr.age_min >= 2880 %}{{ pr.age_min // 1440 }} z{% elif pr.age_min >= 120 %}{{ pr.age_min // 60 }} h{% else %}{{ pr.age_min }} min{% endif %}{% else %}—{% endif %}
+            {% if pr %}<br>{% if pr.sla_state == "breached" %}<span class="err">termen depasit ({{ pr.sla_min }} min)</span>{% elif pr.sla_state == "warning" %}<b>aproape de termen ({{ pr.sla_min }} min)</b>{% elif pr.sla_state == "ok" %}<span class="mut">in termen ({{ pr.sla_min }} min)</span>{% elif pr.sla_state == "closed" %}<span class="mut">inchis</span>{% else %}<span class="mut">varsta necunoscuta</span>{% endif %}{% endif %}</td>
         <td>{% for v in r.verdicts | lst %}<span class="{{ v.classification }}">T{{ v.tier }} {{ v.classification }}/{{ v.confidence }}</span><br>{% else %}<span class="mut">—</span>{% endfor %}</td>
         <td>{% if r.playbook %}<details><summary>{{ r.playbook.action }} pe {{ r.playbook.target }}</summary>
             <ol>{% for st in r.playbook.steps | lst %}<li><code>{{ st.argv | lst | join(" ") if st.argv else st }}</code></li>{% endfor %}</ol>
@@ -469,12 +475,13 @@
           </form>
           {% else %}<span class="mut">{{ r.close_reason or "—" }} · {{ r.closed_at|cut(16) }}</span>{% endif %}</td>
       </tr>
-      {% else %}<tr><td colspan="6" class="mut">Niciun caz in aceasta stare{% if page %} pe aceasta pagina{% endif %}.</td></tr>
+      {% else %}<tr><td colspan="7" class="mut">Niciun caz in aceasta stare{% if page %} pe aceasta pagina{% endif %}.</td></tr>
       {% endfor %}
     </table></div>
     <p class="pager">
-      {% if page > 0 %}<a href="/cases?state={{ state }}&page={{ page - 1 }}">← mai noi</a>{% endif %}
-      {% if (page + 1) * page_size < total and page < max_page %}<a href="/cases?state={{ state }}&page={{ page + 1 }}">mai vechi →</a>{% endif %}
+      {% set shown = [total, queue_fetch] | min if state == "escalated" else total %}
+      {% if page > 0 %}<a href="/cases?state={{ state }}&page={{ page - 1 }}">← {{ "mai urgente" if state == "escalated" else "mai noi" }}</a>{% endif %}
+      {% if (page + 1) * page_size < shown and page < max_page %}<a href="/cases?state={{ state }}&page={{ page + 1 }}">{{ "mai putin urgente" if state == "escalated" else "mai vechi" }} →</a>{% endif %}
       {% if page > 0 %}<span class="mut">pagina {{ page + 1 }}</span>{% endif %}
     </p>
 

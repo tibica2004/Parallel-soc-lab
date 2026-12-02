@@ -79,8 +79,8 @@ def test_upsert_cu_es_fals():
         def get(self, index, id):
             if id not in store:
                 raise _nf()
-            return {"_source": store[id]}
-        def index(self, index, id, document):
+            return {"_source": store[id], "_seq_no": 1, "_primary_term": 1}
+        def index(self, index, id, document, **k):
             store[id] = document
     r = C.upsert_from_verdict(ES(), _v(), 1, T0, host="web-prod", origin="tier1_alert", rule_name="RCE",
                               alert_ids=["a1"], reasons=[EscalationReason.SUSPICIOUS], escalate=True, plan=None)
@@ -99,8 +99,8 @@ def test_caz_pe_entitate_user_entity_risk():
         def get(self, index, id):
             if id not in store:
                 raise _nf()
-            return {"_source": store[id]}
-        def index(self, index, id, document):
+            return {"_source": store[id], "_seq_no": 1, "_primary_term": 1}
+        def index(self, index, id, document, **k):
             store[id] = document
     v = Verdict(investigation_id="inv-9", source_path="hunt", chain_id=CID, entity_type=EntityType.USER,
                 entity_id="tiberiu", classification="malicious", confidence=95, rarity_score=0.8,

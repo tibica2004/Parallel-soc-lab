@@ -440,7 +440,7 @@ def test_votul_concurent_cu_observarea_nu_pierde_nici_votul_nici_contorul():
     orig = es.index
     injected = []
 
-    def index(index, id, document, if_seq_no=None, if_primary_term=None, op_type=None):
+    def index(index, id, document, if_seq_no=None, if_primary_term=None, op_type=None, refresh=None):
         if not injected:                                   # orchestratorul scrie intre get si index-ul votului
             injected.append(1)
             cur = dict(es.docs[id])

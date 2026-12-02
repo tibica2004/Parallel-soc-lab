@@ -22,9 +22,10 @@ Securitate, pe scurt:
 
 Faza 24 (decizia invatata): etichetarea pe GRUP (soc-buckets), unul cate unul sau in bloc, dintr-o
 coada ordonata de cod (incertitudine x volum); verdictul sistemului e ascuns pana cand omul curent a
-votat. Mai multi oameni: LABEL_UI_USERS="nume:sare:hash,..." (pbkdf2-sha256, generat cu
---hash-parola); fiecare vot poarta numele din sesiune, consensul e votul majoritar. Fara
-LABEL_UI_USERS ramane parola unica (utilizatorul "operator"). API JSON autentificat cu token
+votat. Mai multi oameni: LABEL_UI_USERS="nume:iteratii:sare:hash,..." (pbkdf2-sha256, 600 000 de
+iteratii, generat cu --hash-parola; intrarile vechi "nume:sare:hash" raman valabile); fiecare vot
+poarta numele din sesiune, consensul e votul majoritar. O intrare gresita in LABEL_UI_USERS opreste
+pornirea (cod 2), nu se sare in tacere. Fara LABEL_UI_USERS ramane parola unica (utilizatorul "operator"). API JSON autentificat cu token
 (LABEL_UI_API_TOKENS="nume:sha256(token),..."): POST /api/feedback, POST /api/train,
 GET /api/decision/{bucket_id}. Votul pe grup NU pune ground_truth pe alertele din grup (L2).
 
@@ -118,6 +119,7 @@ RECENT_S = 10.0              # cat tinem documentul proaspat al unui grup abia v
 HEALTH_TTL_S = 5.0
 HEALTH_TIMEOUT_S = 2
 BUCKET_PAGE = 50
+CASE_QUEUE_FETCH = 500       # cate cazuri "la om" se citesc ca sa fie ordonate de cod dupa prioritate
 ARTIFACT_CACHE = 16
 TRAIN_LOCK_WAIT_S = 5
 
@@ -139,45 +141,98 @@ SECURITY_HEADERS = {
     "Cache-Control": "no-store",
 }
 
-# Intrare falsa pentru utilizatorii inexistenti: acelasi pbkdf2 ca la unul real, ca timpul de
-# raspuns sa nu spuna care nume exista.
-_DUMMY_ENTRY = "00" * 16 + ":" + "0" * 64
-
-
 def _writer() -> Elasticsearch:
     key = os.environ.get("ES_WRITER_API_KEY")
     if not key:
-        raise RuntimeError("ES_WRITER_API_KEY lipseste")
+        raise ConfigError("ES_WRITER_API_KEY lipseste")
     return Elasticsearch(os.environ.get("ES_URL", "http://localhost:9200"),
                          api_key=key, request_timeout=30)
 
 
-PBKDF2_ITER = 200_000
+# OWASP Password Storage Cheat Sheet: PBKDF2-HMAC-SHA256 cu 600 000 de iteratii. Numarul sta in
+# intrare ("iteratii:sare:hash"), ca sa poata fi ridicat fara sa strice intrarile existente; cele
+# vechi, "sare:hash", raman valabile si se verifica cu numarul de atunci (200 000). Separatorul e
+# ":" (nu "$"): soc.env e incarcat si de bash (`source env.sh`), unde "$6..." s-ar expanda.
+PBKDF2_ITER = 600_000
+PBKDF2_LEGACY_ITER = 200_000
+PBKDF2_MIN_ITER, PBKDF2_MAX_ITER = 100_000, 10_000_000     # peste maxim = DoS din configurare
 LEGACY_USER = "operator"
+CONFIG_EXIT = 2              # configurare invalida: unitatea nu reporneste in bucla (RestartPreventExitStatus)
 
 
-def hash_password(password: str, salt: bytes | None = None) -> str:
-    """`sare:hash` (hex) pentru LABEL_UI_USERS. pbkdf2-sha256, 200k iteratii."""
+class ConfigError(RuntimeError):
+    """Configurare invalida a interfetei: se refuza pornirea, cu un mesaj fara secrete."""
+
+
+def hash_password(password: str, salt: bytes | None = None, iterations: int | None = None) -> str:
+    """`iteratii:sare:hash` (hex) pentru LABEL_UI_USERS. pbkdf2-sha256, PBKDF2_ITER iteratii."""
     salt = salt or secrets.token_bytes(16)
-    return salt.hex() + ":" + hashlib.pbkdf2_hmac("sha256", password.encode(), salt, PBKDF2_ITER).hex()
+    n = iterations or PBKDF2_ITER      # citit la apel (nu ca valoare implicita legata la import)
+    return f"{n}:{salt.hex()}:" + hashlib.pbkdf2_hmac("sha256", password.encode(), salt, n).hex()
+
+
+def _split_entry(entry: str) -> tuple[int, bytes, str]:
+    """(iteratii, sare, hash) dintr-o intrare "iteratii:sare:hash" sau, veche, "sare:hash".
+    ValueError la orice abatere (numar in afara limitelor, sare/hash care nu sunt hex)."""
+    bits = entry.split(":")
+    if len(bits) == 2:
+        n, salt_hex, h = PBKDF2_LEGACY_ITER, bits[0], bits[1]
+    elif len(bits) == 3 and bits[0].isascii() and bits[0].isdigit() and len(bits[0]) <= 8:
+        n, salt_hex, h = int(bits[0]), bits[1], bits[2]
+    else:
+        raise ValueError("format")
+    if not PBKDF2_MIN_ITER <= n <= PBKDF2_MAX_ITER:
+        raise ValueError("iteratii")
+    if not re.fullmatch(r"(?:[0-9a-f]{2}){8,64}", salt_hex) or not re.fullmatch(r"[0-9a-f]{64}", h):
+        raise ValueError("hex")
+    return n, bytes.fromhex(salt_hex), h
 
 
 def check_password(password: str, entry: str) -> bool:
     try:
-        salt_hex, h = entry.split(":", 1)
-        got = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt_hex), PBKDF2_ITER).hex()
+        n, salt, h = _split_entry(entry)
     except ValueError:
         return False
-    return hmac.compare_digest(got, h)
+    return hmac.compare_digest(hashlib.pbkdf2_hmac("sha256", password.encode(), salt, n).hex(), h)
+
+
+def _dummy_entry() -> str:
+    """Intrare falsa pentru utilizatorii inexistenti: acelasi pbkdf2 ca la unul real (cu numarul
+    curent de iteratii), ca timpul de raspuns sa nu spuna care nume exista."""
+    return f"{PBKDF2_ITER}:{'00' * 16}:{'0' * 64}"
 
 
 def parse_users(raw: str | None) -> dict[str, str]:
-    """LABEL_UI_USERS="nume:sare:hash,..." -> {nume: "sare:hash"}. Intrarile invalide se ignora."""
+    """LABEL_UI_USERS="nume:iteratii:sare:hash,..." (sau, vechi, "nume:sare:hash") -> {nume: intrare}.
+
+    INCHIS LA GRESEALA: orice intrare care nu se poate citi, sau un nume repetat, ridica
+    ConfigError (cu pozitia si numele, niciodata hash-ul). Inainte intrarile gresite erau sarite in
+    tacere; daca toate erau gresite, interfata cadea pe parola comuna, cu `operator` administrator —
+    o greseala de tastare in soc.env schimba modelul de autentificare fara nicio eroare."""
     out: dict[str, str] = {}
-    for part in (raw or "").split(","):
-        bits = part.strip().split(":")
-        if len(bits) == 3 and USER_RE.match(bits[0]):
-            out[bits[0]] = f"{bits[1]}:{bits[2]}"
+    bad: list[str] = []
+    for i, part in enumerate((raw or "").split(","), 1):
+        part = part.strip()
+        if not part:
+            continue                     # virgula in plus la capat
+        name, _, entry = part.partition(":")
+        shown = name if USER_RE.match(name) else "?"
+        try:
+            if shown == "?":
+                raise ValueError("nume")
+            _split_entry(entry)
+            if name in out:
+                raise ValueError("repetat")
+        except ValueError as e:
+            bad.append(f"intrarea {i} ({shown}): {e}")
+            continue
+        out[name] = entry
+    if bad:
+        raise ConfigError("LABEL_UI_USERS are intrari invalide — " + "; ".join(bad[:10])
+                          + ". Formatul: nume:iteratii:sare:hash (python label_ui.py --hash-parola NUME). "
+                            "Interfata NU porneste cu o lista de utilizatori pe jumatate citita.")
+    if (raw or "").strip() and not out:
+        raise ConfigError("LABEL_UI_USERS e setata dar nu contine niciun utilizator")
     return out
 
 
@@ -337,7 +392,16 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
                pipelines_cfg=None, models_root: Path | None = None, rollback=None,
                minutes_per_case: float | None = None, https_only: bool | None = None,
                origins: set[str] | None = None, cases_es=None) -> FastAPI:
-    users = users if users is not None else parse_users(os.environ.get("LABEL_UI_USERS"))
+    if users is None:
+        users = parse_users(os.environ.get("LABEL_UI_USERS"))       # ConfigError la orice intrare gresita
+    else:
+        for name, entry in users.items():                           # acelasi contract pentru apelul direct
+            try:
+                if not USER_RE.match(name):
+                    raise ValueError("nume")
+                _split_entry(entry)
+            except ValueError as e:
+                raise ConfigError(f"utilizator invalid in configurare ({e})") from None
     admins = admins if admins is not None else parse_admins(os.environ.get("LABEL_UI_ADMINS"))
     if not users:
         admins = admins | {LEGACY_USER}      # parola unica = un singur om, care e si administrator
@@ -345,7 +409,8 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
     api_tokens = api_tokens if api_tokens is not None else parse_tokens(os.environ.get("LABEL_UI_API_TOKENS"))
     password = password if password is not None else os.environ.get("LABEL_UI_PASSWORD", "")
     if not users and len(password) < MIN_PASSWORD_LEN:
-        raise RuntimeError(f"LABEL_UI_PASSWORD lipseste sau are sub {MIN_PASSWORD_LEN} caractere")
+        raise ConfigError(f"LABEL_UI_PASSWORD lipseste sau are sub {MIN_PASSWORD_LEN} caractere "
+                          "(si LABEL_UI_USERS nu e setata)")
     https_only = https_only if https_only is not None else _truthy(os.environ.get("LABEL_UI_HTTPS"))
     origins = origins if origins is not None else parse_origins(os.environ.get("LABEL_UI_ORIGINS"))
     es = es or _writer()
@@ -368,7 +433,7 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
     secret = session_secret or os.environ.get("LABEL_UI_SECRET") or secrets.token_hex(32)
     if len(secret) < MIN_SECRET_LEN:
         # o cheie scurta sau ramasa "CHANGE_ME" = sesiuni care pot fi falsificate
-        raise RuntimeError(f"LABEL_UI_SECRET are sub {MIN_SECRET_LEN} caractere "
+        raise ConfigError(f"LABEL_UI_SECRET are sub {MIN_SECRET_LEN} caractere "
                            "(genereaza una: python3 -c 'import secrets; print(secrets.token_hex(32))')")
 
     env = Environment(loader=FileSystemLoader(str(REPO_ROOT / "templates")),
@@ -388,6 +453,7 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
     artifacts: dict[tuple[str, str], dict] = {}
     health = {"at": 0.0, "es": False}
     cases_client: list = [cases_es]
+    case_sla = C.sla_minutes()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(SessionMiddleware, secret_key=secret, session_cookie="soc_label",
@@ -533,7 +599,7 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
             ok = False
         elif users:
             entry = users.get(who)
-            ok = check_password(password_in, entry if entry is not None else _DUMMY_ENTRY) and entry is not None
+            ok = check_password(password_in, entry if entry is not None else _dummy_entry()) and entry is not None
         else:
             ok = hmac.compare_digest(password_in.encode(), password.encode())
         if not ok:
@@ -700,13 +766,28 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
         q = {"match_all": {}} if state == "all" else {"term": {"state": state}}
         ctx = dict(state=state, page=pg, page_size=PAGE_SIZE, max_page=MAX_PAGE,
                    reasons=[x.value for x in C.CloseReason],
-                   msg=msg if msg in ("inchis", "deja") else "")
+                   msg=msg if msg in ("inchis", "deja", "conflict") else "",
+                   queue_truncated=False, queue_fetch=CASE_QUEUE_FETCH, sla=case_sla)
+        # Coada "la om" o ordoneaza CODUL (severitate, motive critice, nivel, varsta), nu ultima
+        # atingere: un caz critic vechi nu se mai scufunda sub cele noi de severitate mica. Pentru
+        # asta se citeste toata coada (pana la CASE_QUEUE_FETCH) si se pagineaza aici.
+        queue = state == C.CaseState.escalated.value
+        now = datetime.now(timezone.utc)
         try:
-            r = _cases_es().search(index=C.INDEX, size=PAGE_SIZE, from_=pg * PAGE_SIZE, query=q,
+            r = _cases_es().search(index=C.INDEX, size=CASE_QUEUE_FETCH if queue else PAGE_SIZE,
+                                   from_=0 if queue else pg * PAGE_SIZE, query=q,
                                    sort=[{"updated_at": "desc"}], track_total_hits=True)
             rows = [dict(h.get("_source") or {}, _id=h["_id"]) for h in r["hits"]["hits"]]
+            fetched = len(rows)
             rows = [x for x in rows if re.fullmatch(C.CHAIN_ID_RE, str(x.get("case_id") or ""))]
             total = _int((r["hits"].get("total") or {}).get("value"))
+            if queue:
+                ctx["queue_truncated"] = total > fetched
+                rows = C.sort_queue(rows, now, case_sla)[pg * PAGE_SIZE:(pg + 1) * PAGE_SIZE]
+            else:
+                rows = [dict(x, _prio=C.queue_priority(x, now, case_sla)) for x in rows]
+            for x in rows:
+                x["_prio"] = {k: v for k, v in x["_prio"].items() if k != "sort_key"}
         except Exception:  # noqa: BLE001
             log.exception("lista cazurilor nu a putut fi citita")
             return _render(request, "cases", rows=[], total=0,
@@ -728,14 +809,18 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
             notes = clean_notes(notes)
         except ValueError:
             return _error(request, 400, "Motiv sau nota invalida.")
-        ces = _cases_es()
-        rec = C.load(ces, case_id)
+        # Scriere conditionata (if_seq_no), reluata pe documentul proaspat: un verdict adaugat de
+        # orchestrator in acelasi moment nu sterge inchiderea si nici inchiderea verdictul.
+        try:
+            rec, closed_now = C.close(_cases_es(), case_id, why, notes, datetime.now(timezone.utc))
+        except RuntimeError:      # conflicte repetate: nimic scris, omul reincearca
+            log.exception("inchiderea cazului %s nu a putut fi scrisa", case_id)
+            return RedirectResponse("/cases?msg=conflict", status_code=303)
         if rec is None:
             return _notfound(request, "Cazul")
-        if rec.state == C.CaseState.closed:
+        if not closed_now:
             # doua file deschise sau dublu-clic: prima inchidere (motiv, moment) ramane neatinsa
             return RedirectResponse("/cases?msg=deja", status_code=303)
-        C.save(ces, C.close_by_human(rec, why, notes, datetime.now(timezone.utc)))
         return RedirectResponse("/cases?msg=inchis", status_code=303)
 
     # ---------------- faza 24: grupuri (soc-buckets) ----------------
@@ -777,9 +862,12 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
         """Votul unui om autentificat pe grupuri. Intoarce (votate, negasite, esuate)."""
         now = datetime.now(timezone.utc)
         done, missing, failed = [], [], []
-        for bid in lab.bucket_ids:
+        for i, bid in enumerate(lab.bucket_ids):
             try:
-                doc = W.add_bucket_vote(les, bid, build_bucket_vote(user, lab.label, lab.notes, now))
+                # refresh="wait_for" doar la ultimul grup: un refresh le face vizibile pe toate
+                # (200 de grupuri votate odata nu asteapta 200 de secunde)
+                doc = W.add_bucket_vote(les, bid, build_bucket_vote(user, lab.label, lab.notes, now),
+                                        refresh=W.HUMAN_REFRESH if i == len(lab.bucket_ids) - 1 else None)
             except Exception:  # noqa: BLE001 — ES cazut, prea multe conflicte, document stricat
                 log.exception("votul pe grupul %s nu a putut fi scris", bid)
                 failed.append(bid)
@@ -875,10 +963,11 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
 
     def _compute_overview(p) -> dict:
         manifest = _manifest()
-        error, truncated = manifest.get("_error"), False
+        error, truncated, total, limit = manifest.get("_error"), False, None, BK.LIST_FETCH
         try:
-            raw = BK.listing(les, p.id, "all")
-            truncated = len(raw) >= BK.LIST_FETCH
+            # doar campurile cifrelor (fara exemple si rezumate), cu plafonul spus pe fata
+            raw, info = BK.listing_info(les, p.id, "all", aggregate=True)
+            truncated, total, limit = bool(info["truncated"]), info["total"], info["limit"]
             docs = [clean_bucket(d) for d in raw]
         except Exception:  # noqa: BLE001
             log.exception("grupurile pipeline-ului %s nu au putut fi citite", p.id)
@@ -900,7 +989,7 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
         active = M.in_state(manifest, p.id, ModelState.ACTIVE)
         shadow = M.in_state(manifest, p.id, ModelState.SHADOW)
         models = sorted(M.records(manifest, p.id), key=lambda r: (r.trained_at, r.model_hash), reverse=True)
-        return {"p": p, "error": error, "truncated": truncated, "list_fetch": BK.LIST_FETCH,
+        return {"p": p, "error": error, "truncated": truncated, "list_fetch": limit, "total_buckets": total,
                 "cov": cov, "cc": FS.changed_confirmed(docs),
                 "agreement": FS.agreement_distribution(docs), "analysts": FS.analysts(docs),
                 "metrics": m or None, "matrix": matrix,
@@ -1378,7 +1467,7 @@ def uvicorn_options(host: str, port: int, env=None) -> dict:
     parolele, tokenurile si CSRF-ul calatoresc doar in corp sau in antete, deci nu ajung in el."""
     env = os.environ if env is None else env
     if not (host or "").strip():
-        raise RuntimeError("adresa de ascultare e goala (LABEL_UI_HOST / --host)")
+        raise ConfigError("adresa de ascultare e goala (LABEL_UI_HOST / --host)")
     fwd = [x.strip() for x in (env.get("LABEL_UI_FORWARDED_ALLOW_IPS") or "").split(",") if x.strip()]
     for x in fwd:
         # "*" ar lasa pe oricine sa-si aleaga IP-ul vazut de limitatorul de incercari.
@@ -1420,9 +1509,17 @@ def main() -> int:
         print(f"token (pastreaza-l, nu se mai afiseaza): {tok}")
         print(f"intrare LABEL_UI_API_TOKENS: {name}:{hashlib.sha256(tok.encode()).hexdigest()}")
         return 0
-    import uvicorn
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    opts = uvicorn_options(args.host, args.port)
+    # Configurarea se valideaza INAINTE de a porni serverul: o greseala in soc.env opreste procesul
+    # cu un mesaj clar si cu un cod pe care unitatea nu il reia in bucla.
+    try:
+        app = create_app()
+        opts = uvicorn_options(args.host, args.port)
+    except ConfigError as e:
+        # Mesajul nu contine secrete (doar nume de variabile, pozitii si nume de utilizator).
+        log.error("configurare invalida, interfata NU porneste: %s", e)
+        return CONFIG_EXIT
+    import uvicorn
     if not os.environ.get("LABEL_UI_SECRET"):
         log.warning("LABEL_UI_SECRET lipseste: sesiunile se pierd la fiecare repornire")
     if not opts["proxy_headers"] and not _truthy(os.environ.get("LABEL_UI_HTTPS")) \
@@ -1430,7 +1527,7 @@ def main() -> int:
         log.warning("ascult pe %s fara TLS: parola si cookie-ul trec in clar prin retea; "
                     "foloseste un tunel SSH (--host 127.0.0.1) sau un proxy TLS", opts["host"])
     logging.getLogger("uvicorn.access").addFilter(_NoHealthz())
-    uvicorn.run(create_app(), **opts)
+    uvicorn.run(app, **opts)
     return 0
 
 

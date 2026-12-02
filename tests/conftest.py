@@ -190,3 +190,20 @@ def _fara_retea_la_sanatate(monkeypatch):
     Implicit: modelul e sanatos. Testele de mod degradat o suprascriu."""
     import degraded
     monkeypatch.setattr(degraded, "llm_healthy", lambda role, fetch=None: True)
+
+
+# ----------------------------------------------------------------------------------------------
+# Interfata de etichetare: pbkdf2 cu numarul MINIM acceptat de iteratii in teste (in productie
+# 600 000; fiecare autentificare din teste ar costa ~0.3 s). Numarul sta in fiecare intrare, deci
+# verificarea merge la fel; testele care verifica numarul de productie il seteaza explicit.
+# ----------------------------------------------------------------------------------------------
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _pbkdf2_rapid(monkeypatch):
+    mod = sys.modules.get("elasticlab.apps.label_ui")
+    if mod is not None:
+        monkeypatch.setattr(mod, "PBKDF2_ITER", mod.PBKDF2_MIN_ITER)
+    yield

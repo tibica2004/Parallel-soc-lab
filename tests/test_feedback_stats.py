@@ -102,7 +102,7 @@ class FakeES:
             raise NotFoundError("nf", meta=type("M", (), {"status": 404})(), body={})
         return {"_source": dict(self.d), "_seq_no": self.seq, "_primary_term": 1}
 
-    def index(self, index, id, document, if_seq_no=None, if_primary_term=None, op_type=None):
+    def index(self, index, id, document, if_seq_no=None, if_primary_term=None, op_type=None, refresh=None):
         assert index == "soc-buckets" and if_seq_no == self.seq
         self.d, self.seq = document, self.seq + 1
 

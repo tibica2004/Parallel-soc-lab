@@ -23,7 +23,7 @@ class ES:
             raise NotFoundError("nf", meta=type("M", (), {"status": 404})(), body={})
         return {"_source": dict(self.docs[id]), "_seq_no": self.seq[id], "_primary_term": 1}
 
-    def index(self, index, id, document, if_seq_no=None, if_primary_term=None, op_type=None):
+    def index(self, index, id, document, if_seq_no=None, if_primary_term=None, op_type=None, refresh=None):
         self.calls.append((index, id, op_type, if_seq_no))
         if self.conflicts:
             self.conflicts -= 1

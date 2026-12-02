@@ -14,9 +14,14 @@ Environment=PYTHONUNBUFFERED=1
 # proxy TLS (LABEL_UI_HTTPS=1, LABEL_UI_FORWARDED_ALLOW_IPS=<ip-ul proxy-ului>).
 # Interfata nu executa nimic pe hosturi; SHADOW_MODE fortat oricum, ca la celelalte servicii
 # (antrenarea la cerere ruleaza acelasi cod ca soc-learn).
+# Aceeasi verificare de sintaxa ca la orchestrator (compilare in memorie, nu scrie nimic).
+ExecStartPre=/home/tiberiu/lab/venv/bin/python -B deploy/soc-syntax-check.py
 ExecStart=/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python label_ui.py
 Restart=on-failure
 RestartSec=10
+# 2 = configurare invalida (LABEL_UI_USERS cu o intrare gresita, parola/cheia de sesiune prea
+# scurta, ES_WRITER_API_KEY lipsa, adresa goala): repornirea nu o rezolva, deci nu se reia in bucla.
+RestartPreventExitStatus=2
 # La oprire uvicorn lasa cererile in curs 20 s (timeout_graceful_shutdown); apoi systemd il opreste.
 TimeoutStopSec=30
 # Cifrele unui pipeline citesc pana la 2000 de grupuri: plafonul opreste o scurgere sa sufoce ES.

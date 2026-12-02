@@ -6,8 +6,13 @@ ciclul continua exact de acolo — nu reproceseaza tot, nu sare peste ce a aparu
 cat era oprit.
 
 De ce in Elasticsearch, nu intr-un fisier: daca muti orchestratorul pe alta
-masina sau rulezi doua instante, pozitia trebuie sa fie una singura, partajata.
-Scrie cu cheia de writer (indexul soc-state e in permisiunile ei).
+masina, pozitia vine cu el. Scrie cu cheia de writer (indexul soc-state e in
+permisiunile ei).
+
+O SINGURA instanta: cursorul si cheile vazute se scriu fara control de
+concurenta (index simplu pe _id fix). Doua orchestratoare pornite in acelasi
+timp si-ar suprascrie pozitia si ar judeca aceleasi alerte de doua ori; nu e
+un mod de lucru suportat (unitatea systemd porneste una singura).
 
 Un mic decalaj (LAG) in urma prezentului acopera intarzierea de indexare: o
 alerta poate ajunge in index cu cateva secunde dupa @timestamp-ul ei, deci nu
