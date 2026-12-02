@@ -538,7 +538,7 @@ def cursor_hold(target: datetime, stats: dict, seen: BoundedSeen) -> datetime:
 
 
 def _record(kind: str, entity: str, v, narrative: str, t0, extra=None, escalation=None,
-            failure=None, trace=None, refs=(), chain_id=None, tier2=None):
+            failure=None, trace=None, refs=(), chain_id=None, tier2=None, trace_meta=None):
     """Lant + dovezi + politica + afisare + audit + urma, comun tuturor cazurilor
     (cu sau fara model)."""
     v = with_chain(v, chain_id)
@@ -555,10 +555,27 @@ def _record(kind: str, entity: str, v, narrative: str, t0, extra=None, escalatio
     persist(v, narrative, d, t0, datetime.now(timezone.utc), {**(extra or {}), "origin": kind},
             escalation=escalation, failure=failure, tier2=tier2, plan=plan, action_result=result)
     if trace is not None:
+        # `classification` / `model_id` in urma (aditiv): metrics.py numara din soc-traces verdictele
+        # benign inchise fara nicio regasire reusita, fara sa mai uneasca doua indexuri.
+        # `trace_meta`: masuratori calculate de apelant (Tier 2: suportul verificat).
         persist_trace(trace.document(chain_id=v.chain_id, investigation_id=v.investigation_id,
                                      source_path=v.source_path, entity=entity,
-                                     failure=failure.value if failure else None))
+                                     failure=failure.value if failure else None,
+                                     classification=v.classification.value, model_id=v.model_id,
+                                     **(trace_meta or {})))
     return v
+
+
+def _support_meta(out: dict, trace) -> dict:
+    """Suportul VERIFICAT al verdictului Tier 2 (core/evidence_check), pentru soc-traces. Doar
+    masuratoare: verdictul e deja construit. Orice eroare -> nimic de adaugat."""
+    try:
+        from elasticlab.core import evidence_check
+        return evidence_check.support_record(out.get("draft_a"), out.get("draft_b"),
+                                             list(trace.events) if trace is not None else [])
+    except Exception:  # noqa: BLE001
+        _side_error("support_check")
+        return {}
 
 
 class HuntRunner:
@@ -603,7 +620,7 @@ class HuntRunner:
             else:
                 v = _record(kind, entity, out["verdict"], out.get("narrative", ""), t0,
                             {"hypotheses": out.get("hypotheses", []), "queries_run": out.get("queries_run", [])},
-                            trace=tr, refs=refs, chain_id=chain_id)
+                            trace=tr, refs=refs, chain_id=chain_id, trace_meta=_support_meta(out, tr))
                 if bucket_id:
                     BUS.publish("tier2.rezumat", RezumatTier2(
                         bucket_id=bucket_id, chain_id=v.chain_id, summary=(out.get("narrative") or "")[:2000],
@@ -901,6 +918,7 @@ def _run_loop(args) -> int:
              if mode == "intake" else ""), flush=True)
     sdnotify.ready()
     tracing.take_llm_totals()        # porneste de la zero (verificarile de pornire pot fi apelat deja modelul)
+    tracing.take_observations()
     take_side_errors()
     cycle = 0
     fail_streak = 0
@@ -960,6 +978,10 @@ def _run_loop(args) -> int:
             ended=datetime.now(timezone.utc), alerts_fetched=len(alerts), stats=stats,
             llm=tracing.take_llm_totals(), backlog=bool(stats.get("backlog")),
             sweep_ran=bool(run_sweep), interval_s=args.interval)
+        # Masuratori per ciclu (aditive): rezultatele tipizate ale uneltelor, marimea lor,
+        # argumentele din afara cazului, iesirile de model care nu respecta formatul.
+        doc["llm_observe"] = tracing.take_observations()
+        doc.update(cycle_metrics.served_model())     # digestul modelului servit, din ultima sonda
         doc["error"] = cycle_error
         doc["consecutive_failures"] = fail_streak
         doc["prompt_set"] = PROMPT_SET or _prompt_set()

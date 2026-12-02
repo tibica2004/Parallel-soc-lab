@@ -25,11 +25,11 @@ esantionul de control sunt compromisul ales.
 """
 from __future__ import annotations
 
-import math
 from datetime import timedelta
 
 from elasticlab.contracts.learning import (ControllerInput, ModelRecord, ModelState, Transition,
                                            ValidationMetrics)
+from elasticlab.core import stats
 
 MIN_LABELS_PER_CLASS = 50
 MIN_CLOSURE_PRECISION = 0.95
@@ -44,11 +44,7 @@ MIN_SHADOW_CLOSURES = 20
 
 def wilson_lower(ok: int, n: int, z: float = 1.96) -> float | None:
     """Limita inferioara a intervalului Wilson pentru o proportie ok/n (implicit 95%)."""
-    if n <= 0:
-        return None
-    p = ok / n
-    d = 1 + z * z / n
-    return round((p + z * z / (2 * n) - z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / d, 4)
+    return stats.wilson_lower(ok, n, z)
 
 
 def _t(inp: ControllerInput, rec: ModelRecord, to: ModelState, reason: str) -> Transition:

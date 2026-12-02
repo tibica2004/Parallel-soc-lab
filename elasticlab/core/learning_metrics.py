@@ -8,6 +8,8 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable
 
+from elasticlab.core import stats
+
 
 def _r(a: int, b: int) -> float | None:
     return round(a / b, 4) if b else None
@@ -33,7 +35,9 @@ def confusion(rows: Iterable[tuple[str, bool]]) -> dict:
     pa, ra = _r(tp, tp + fp), _r(tp, tp + fn)
     pb, rb = _r(tn, tn + fn), _r(tn, tn + fp)
     return {"matrix": {"tp": tp, "fp": fp, "fn": fn, "tn": tn},
-            "attack": {"precision": pa, "recall": ra, "f1": _f1(pa, ra), "support": tp + fn},
+            # f_beta3: F-beta cu beta = 3 (un atac inchis costa mai mult decat un benign escaladat).
+            "attack": {"precision": pa, "recall": ra, "f1": _f1(pa, ra), "support": tp + fn,
+                       "f_beta3": stats.fbeta(tp, fp, fn, 3.0)},
             "benign": {"precision": pb, "recall": rb, "f1": _f1(pb, rb), "support": tn + fp},
             "n": tp + fp + fn + tn}
 

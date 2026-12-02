@@ -33,6 +33,8 @@ import sys
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
+from elasticlab.core import stats
+
 AUDIT_IDX = "soc-audit"
 TRACES_IDX = "soc-traces"
 VERDICTS_IDX = "verdicts-history"
@@ -125,6 +127,60 @@ def _audit_metrics(docs: list[dict]) -> dict:
     return out
 
 
+def _mean(values: list[float], nd: int = 2) -> float | None:
+    return round(sum(values) / len(values), nd) if values else None
+
+
+def _retrieval_metrics(docs: list[dict]) -> dict:
+    """Regasirile tipizate (urmele scrise dupa valul 2 au `totals.tools_success` si
+    `classification`; cele vechi nu intra in aceste numaratori, ca sa nu para "zero regasiri").
+
+    benign_zero_success = verdicte BENIGN date de model (cel putin un apel de model in urma) fara
+    NICIUN apel de unealta reusit: inchiderea nu se sprijina pe nimic adus din telemetrie de agent.
+    Pe Tier 1 fara agentul L1 nu exista unelte (faptele le aduce codul), deci acolo cifra arata
+    cat din triaj inchide doar pe contextul preadus; pe `hunt` e modul de ratare citat de R1."""
+    typed = [d for d in docs if "tools_success" in (d.get("totals") or {}) and d.get("classification")]
+    judged = [d for d in typed if (d["totals"].get("llm_calls") or 0) > 0]
+    benign = [d for d in judged if d.get("classification") == "benign"]
+    other = [d for d in judged if d.get("classification") != "benign"]
+    zero = [d for d in benign if not d["totals"].get("tools_success")]
+    succ = lambda ds: [float(d["totals"].get("tools_success") or 0) for d in ds]  # noqa: E731
+    tot = lambda k: sum(int((d.get("totals") or {}).get(k) or 0) for d in typed)  # noqa: E731
+    calls = tot("tool_calls")
+    sup = [d for d in docs if isinstance(d.get("support_claimed"), int)
+           and isinstance(d.get("support_verified"), int)]
+    claimed = [d for d in sup if d["support_claimed"] > 0]
+    return {
+        "typed_traces": len(typed),
+        "tools_success": tot("tools_success"), "tools_empty": tot("tools_empty"),
+        "tools_failed": tot("tools_failed"),
+        "tool_empty_rate": _ratio(tot("tools_empty"), calls),
+        "benign_judged": len(benign),
+        "benign_zero_success": len(zero),
+        "benign_zero_success_rate": _ratio(len(zero), len(benign)),
+        "benign_zero_tool_calls": sum(1 for d in zero if not d["totals"].get("tool_calls")),
+        "success_per_case_benign": _mean(succ(benign)),
+        "success_per_case_flagged": _mean(succ(other)),
+        # Garzile Tier 2 in mod observare (R3 B1/B2) si iesirile de model in afara formatului (B4).
+        "tool_args_out_of_case": tot("tool_args_out_of_case"),
+        "cases_out_of_case": sum(1 for d in typed if d["totals"].get("tool_args_out_of_case")),
+        "tool_result_chars_per_case": _mean([float(d["totals"].get("tool_result_chars") or 0)
+                                             for d in typed if d["totals"].get("tool_calls")], 0),
+        "tool_result_chars_max": max((int(d["totals"].get("tool_result_chars_max") or 0)
+                                      for d in typed), default=0),
+        "output_checked": tot("output_checked"), "output_invalid": tot("output_invalid"),
+        "output_invalid_rate": _ratio(tot("output_invalid"), tot("output_checked")),
+        # Suportul declarat de model fata de cel acoperit de unelte (core/evidence_check).
+        "support_cases": len(sup),
+        "support_claimed_cases": len(claimed),
+        "support_unbacked_cases": sum(1 for d in claimed if d["support_verified"] < d["support_claimed"]),
+        "support_unbacked_rate": _ratio(sum(1 for d in claimed
+                                            if d["support_verified"] < d["support_claimed"]), len(claimed)),
+        "support_claimed_mean": _mean([float(d["support_claimed"]) for d in sup]),
+        "support_verified_mean": _mean([float(d["support_verified"]) for d in sup]),
+    }
+
+
 def _trace_metrics(docs: list[dict]) -> dict:
     tok = [(d.get("totals") or {}).get("tokens", 0) for d in docs]
     tools = [(d.get("totals") or {}).get("tool_calls", 0) for d in docs]
@@ -135,6 +191,7 @@ def _trace_metrics(docs: list[dict]) -> dict:
         "tokens_per_case": round(sum(tok) / len(tok), 1) if tok else None,
         "tool_calls_per_case": round(sum(tools) / len(tools), 2) if tools else None,
         "tool_error_rate": _ratio(errs, sum(tools)),
+        **_retrieval_metrics(docs),
     }
 
 
@@ -144,12 +201,22 @@ def _label_metrics(docs: list[dict]) -> dict:
     human = [d for d in docs if d.get("label_source") == "human" and d.get("label_outcome")]
     o = Counter(d["label_outcome"] for d in human)
     tp, fp, fn, tn = (o.get(k, 0) for k in ("TP", "FP", "FN", "TN"))
+    # Increderea ca probabilitate (R1 R5): pe cosuri de incredere, cat din verdicte a confirmat omul
+    # (TP/TN = corect). Doar verdictele care au `confidence` in documentul citit.
+    pairs = [(d.get("confidence"), d["label_outcome"] in ("TP", "TN")) for d in human
+             if d["label_outcome"] in ("TP", "FP", "FN", "TN")]
+    lo_hi = stats.wilson(fn, tp + fn)
     return {
         "labeled": len(human), "TP": tp, "FP": fp, "FN": fn, "TN": tn,
         "precision": _ratio(tp, tp + fp),
         "recall": _ratio(tp, tp + fn),
         "missed_attack_rate": _ratio(fn, tp + fn),
         "false_positive_rate": _ratio(fp, fp + tn),
+        # F-beta, beta = 3: recall-ul cantareste de 9 ori cat precizia (atacul ratat costa mai mult).
+        "f_beta3": stats.fbeta(tp, fp, fn, 3.0),
+        "missed_attack_rate_upper95": lo_hi[1] if lo_hi else None,
+        # Tabelul de fiabilitate, plat: rel_<cos>_{n,correct,conf_mean,observed,ci95_low,ci95_high}.
+        **stats.reliability_flat(stats.reliability_table(pairs)),
     }
 
 
@@ -248,9 +315,10 @@ def collect(es, now: datetime, days: float) -> list[dict]:
                                            "tier2", "started_at", "finished_at", "verdict.source_path",
                                            "verdict.classification", "verdict.corroboration_status",
                                            "verdict.model_id"])
-    traces = _fetch(es, TRACES_IDX, since, ["@timestamp", "source_path", "totals"])
+    traces = _fetch(es, TRACES_IDX, since, ["@timestamp", "source_path", "totals", "classification",
+                                            "support_claimed", "support_verified"])
     verdicts = _fetch(es, VERDICTS_IDX, since, ["@timestamp", "source_path", "label_source", "label_outcome",
-                                                 "labeled_at", "label_history"])
+                                                 "labeled_at", "label_history", "confidence"])
     return compute(audits, traces, verdicts, now, days)
 
 
@@ -268,7 +336,8 @@ def compute_and_write(es, now: datetime, days: float = 1) -> list[dict]:
 
 RATE_KEYS = {"escalation_rate", "drift_escalation_rate", "drift_classes_tvd", "no_model_rate",
              "tool_error_rate", "ab_agreement_rate", "precision", "recall", "missed_attack_rate",
-             "false_positive_rate"}
+             "false_positive_rate", "benign_zero_success_rate", "tool_empty_rate",
+             "support_unbacked_rate", "output_invalid_rate", "missed_attack_rate_upper95"}
 
 
 def _fmt(k: str, v) -> str:
@@ -288,11 +357,26 @@ def main() -> int:
             "tier2_investigated", "tier2_skipped_budget", "no_model", "latency_ms_p50", "latency_ms_p95",
             "tokens_per_case", "tool_calls_per_case", "tool_error_rate", "ab_agreement_rate",
             "labeled", "TP", "FP", "FN", "TN", "precision", "recall", "missed_attack_rate",
+            "missed_attack_rate_upper95", "f_beta3",
+            "benign_judged", "benign_zero_success", "benign_zero_success_rate",
+            "success_per_case_benign", "success_per_case_flagged", "tool_empty_rate",
+            "support_claimed_cases", "support_unbacked_cases", "support_unbacked_rate",
+            "tool_args_out_of_case", "tool_result_chars_max", "output_checked", "output_invalid",
             "escalated_per_day", "first_look_n", "first_look_s_p50", "first_look_s_p90"]
     print(f"Metrici pe ultimele {args.zile:g} zile\n")
     print(f"{'':24s}" + "".join(f"{d['tier']:>12s}" for d in docs))
     for k in keys:
         print(f"{k:24s}" + "".join(f"{_fmt(k, d.get(k)):>12s}" for d in docs))
+    bins = [f"{a}_{b}" for a, b in zip(stats.RELIABILITY_EDGES, stats.RELIABILITY_EDGES[1:])]
+    for d in docs:
+        rows = [b for b in bins if d.get(f"rel_{b}_n")]
+        if rows:
+            print(f"\nFiabilitatea increderii ({d['tier']}; observat = confirmat de om, Wilson 95%):")
+            for b in rows:
+                g = lambda k: d.get(f"rel_{b}_{k}")  # noqa: E731
+                obs = "—" if g("observed") is None else f"{g('observed'):.1%}"
+                print(f"  {b.replace('_', '-'):>7s}  n={g('n'):<4d} incredere medie {g('conf_mean'):>5}  "
+                      f"observat {obs:>6s}  [{g('ci95_low')}, {g('ci95_high')}]")
     now = datetime.now(timezone.utc)
     per_day = escalated_by_day(_fetch(es, AUDIT_IDX, now - timedelta(days=args.zile), ["@timestamp", "escalate"]))
     print("\nEscaladate pe zi (UTC): " + (", ".join(f"{d} {n}" for d, n in per_day.items()) or "—"))
