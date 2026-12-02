@@ -11,6 +11,7 @@ import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+from elasticlab.core.stats import fbeta
 from elasticlab.paths import REPO_ROOT
 
 
@@ -25,6 +26,9 @@ def gate_summary(scenario_set: str, confusion: dict, results: list[tuple], *, co
         "recall": round(tp / attacks, 4) if attacks else None,
         "fp_rate": round(fp / benigns, 4) if benigns else None,
         "precision": round(tp / (tp + fp), 4) if tp + fp else None,
+        # F-beta, beta = 3: un atac ratat costa mai mult decat o alarma falsa. Doar raport:
+        # poarta ramane `passed` (niciun atac ratat).
+        "f_beta3": fbeta(tp, fp, fn, 3.0),
         "passed": fn == 0,
         "missed": [r[0] for r in results if r[4] == "FN"],
         "false_positives": [r[0] for r in results if r[4] == "FP"],

@@ -39,21 +39,9 @@ DETERMINISM_MIN_PCT = 98.0
 # FUNCTII PURE
 # =============================================================================
 
-WILSON_Z = 1.959964   # 95%
-
-
-def wilson(k: int, n: int, z: float = WILSON_Z) -> tuple[float, float] | None:
-    """Intervalul Wilson (95%) pentru proportia k/n. None cand n = 0 (nimic de estimat).
-    Ramane in [0, 1] si la k = 0 sau k = n, unde intervalul normal ar degenera. Pur."""
-    if n <= 0:
-        return None
-    if not 0 <= k <= n:
-        raise ValueError(f"k={k} in afara [0, {n}]")
-    p = k / n
-    den = 1 + z * z / n
-    mid = (p + z * z / (2 * n)) / den
-    half = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / den
-    return (round(max(0.0, mid - half), 4), round(min(1.0, mid + half), 4))
+# Intervalul Wilson sta in core/stats.py (il folosesc si controlorul si metricile); numele de aici
+# raman valabile pentru apelantii vechi.
+from elasticlab.core.stats import WILSON_Z, fbeta, wilson  # noqa: E402,F401
 
 
 def metrics(rows: list[dict]) -> dict:
@@ -67,6 +55,8 @@ def metrics(rows: list[dict]) -> dict:
     ci = lambda k, n: None if (w := wilson(k, n)) is None else list(w)
     return {**c, "n": len(rows), "precision_attack": rnd(p), "recall_attack": rnd(r),
             "f1_attack": rnd(f1),
+            # F-beta cu beta = 3 (recall-ul cantareste de 9 ori cat precizia): doar raport.
+            "f3_attack": fbeta(c["TP"], c["FP"], c["FN"], 3.0),
             "fpr_benign": rnd(c["FP"] / (c["FP"] + c["TN"])) if c["FP"] + c["TN"] else None,
             "precision_attack_ci95": ci(c["TP"], c["TP"] + c["FP"]),
             "recall_attack_ci95": ci(c["TP"], c["TP"] + c["FN"]),
