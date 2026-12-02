@@ -59,7 +59,9 @@ def _load_state() -> dict:
 def _save_state(state: dict) -> None:
     try:
         _STATE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = _STATE.with_suffix(".tmp")
+        # nume unic pe proces: orchestratorul si absence_check (timer la 1 min) scriu aceeasi stare;
+        # cu un .tmp comun, doua scrieri simultane se puteau amesteca intr-un JSON stricat.
+        tmp = _STATE.with_suffix(f".{os.getpid()}.tmp")
         tmp.write_text(json.dumps(state))
         tmp.replace(_STATE)
     except Exception as e:  # nu reusesc sa scriu dedup: notificarea a plecat oricum
@@ -116,7 +118,9 @@ def notify_human(title: str, detail: str = "", *, severity: str = "critical",
     lines.append(f"`{host or '-'}` · {ts}")
     content = "\n".join(lines)[:1900]
 
-    payload = {"username": "SOC", "content": content}
+    # allowed_mentions gol: un nume de regula sau de host care contine "@everyone" / "<@id>" nu
+    # are voie sa pagineze tot serverul (textul vine din Kibana / telemetrie).
+    payload = {"username": "SOC", "content": content, "allowed_mentions": {"parse": []}}
     for attempt in (1, 2):
         try:
             r = requests.post(WEBHOOK, json=payload, timeout=10)
@@ -127,7 +131,9 @@ def notify_human(title: str, detail: str = "", *, severity: str = "critical",
             logger.error("Discord a raspuns %s: %s", r.status_code, r.text[:200])
             return False  # raspuns clar de la server: nu reincerca
         except requests.RequestException as e:
-            logger.error("notificare esuata (incercarea %d): %s", attempt, e)
+            # DOAR tipul erorii: textul unei exceptii requests contine URL-ul cererii, adica
+            # webhook-ul cu tot cu token (secret) -> ar ajunge in journald.
+            logger.error("notificare esuata (incercarea %d): %s", attempt, type(e).__name__)
             if attempt == 1:
                 time.sleep(2)
     return False
