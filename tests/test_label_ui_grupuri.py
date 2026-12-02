@@ -64,8 +64,9 @@ def demotions():
     return []
 
 
-def app(es, demotions, users=None, trained=None):
+def app(es, demotions, users=None, trained=None, admins=frozenset({"robot"})):
     return label_ui.create_app(password=PW, es=es, learning_es=es, session_secret="s" * 32, users=users,
+                               admins=set(admins),
                                api_tokens={hashlib.sha256(TOKEN.encode()).hexdigest(): "robot"},
                                on_attack_label=lambda p, d, l: demotions.append((p, d.get("bucket_id"), l)),
                                train=lambda pid: (trained.append(pid) if trained is not None else None) or [{"pipeline": pid}])
@@ -181,6 +182,17 @@ def test_api_decizie_si_antrenare(es, demotions):
     assert c.post("/api/train", json={"pipeline": "executie_web"}, headers=h).status_code == 200
     assert c.post("/api/train", json={"pipeline": "../x"}, headers=h).status_code == 400
     assert trained == ["executie_web"]
+
+
+def test_api_antrenarea_cere_token_de_administrator(es, demotions):
+    """Un token oarecare voteaza si citeste, dar nu antreneaza: ca in interfata, doar administratorii."""
+    trained = []
+    c = TestClient(app(es, demotions, trained=trained, admins=()), follow_redirects=False)
+    h = {"Authorization": f"Bearer {TOKEN}"}
+    assert c.post("/api/train", json={"pipeline": "executie_web"}, headers=h).status_code == 403
+    assert c.post("/api/v1/jobs/executie_web/train", headers=h).status_code == 403
+    assert trained == []
+    assert c.post("/api/feedback", json={"bucket_ids": [B1], "label": "benign"}, headers=h).status_code == 200
 
 
 def test_parola_hash_si_tokenuri():

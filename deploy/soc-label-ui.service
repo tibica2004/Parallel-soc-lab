@@ -1,0 +1,51 @@
+[Unit]
+Description=Agentic SOC - interfata de etichetare (label_ui: verdicte, grupuri, cazuri, pipeline-uri)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=tiberiu
+WorkingDirectory=/home/tiberiu/lab
+EnvironmentFile=/home/tiberiu/lab/soc.env
+Environment=PYTHONUNBUFFERED=1
+# Asculta pe LABEL_UI_HOST:8088 (din soc.env; adresa goala e refuzata in cod). Portul e deschis in
+# nft doar pentru admin_v4. Fara TLS: prin tunel SSH (LABEL_UI_HOST=127.0.0.1) sau in spatele unui
+# proxy TLS (LABEL_UI_HTTPS=1, LABEL_UI_FORWARDED_ALLOW_IPS=<ip-ul proxy-ului>).
+# Interfata nu executa nimic pe hosturi; SHADOW_MODE fortat oricum, ca la celelalte servicii
+# (antrenarea la cerere ruleaza acelasi cod ca soc-learn).
+ExecStart=/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python label_ui.py
+Restart=on-failure
+RestartSec=10
+# La oprire uvicorn lasa cererile in curs 20 s (timeout_graceful_shutdown); apoi systemd il opreste.
+TimeoutStopSec=30
+# Cifrele unui pipeline citesc pana la 2000 de grupuri: plafonul opreste o scurgere sa sufoce ES.
+MemoryMax=1G
+TasksMax=128
+UMask=0077
+NoNewPrivileges=yes
+# Sistemul de fisiere read-only, cu exceptia data/ (singurul loc unde scrie: data/models, la
+# antrenarea la cerere, revenire si retrogradarea imediata). SOC_MODELS_DIR trebuie sa ramana sub data/.
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/home/tiberiu/lab/data
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# Doar retea IP (ES pe localhost, ascultarea pe LAN, notificarile) si socluri locale.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -174,7 +174,11 @@ def test_antrenarea_si_revenirea_cer_administrator_si_csrf(es, calls, tmp_path):
     assert s.post("/p/executie_web/train", data={"csrf": csrf}).headers["location"] == "/p/executie_web?msg=antrenat"
     assert s.post("/p/executie_web/rollback", data={"csrf": csrf, "model_hash": "x"}).status_code == 400
     assert s.post("/p/nu_exista/rollback", data={"csrf": csrf, "model_hash": hashes[1]}).status_code == 404
+    # fara bifa de confirmare (nu exista "esti sigur?" fara scripturi) nu se schimba nimic
     r = s.post("/p/executie_web/rollback", data={"csrf": csrf, "model_hash": hashes[1]})
+    assert r.headers["location"] == "/p/executie_web?msg=neconfirmat" and calls["rollback"] == []
+    assert "NU s-a facut" in s.get("/p/executie_web?msg=neconfirmat").text
+    r = s.post("/p/executie_web/rollback", data={"csrf": csrf, "model_hash": hashes[1], "confirm": "da"})
     assert r.headers["location"] == "/p/executie_web?msg=revenit"
     assert calls["train"] == ["executie_web"] and calls["rollback"] == [("executie_web", hashes[1])]
 
@@ -190,7 +194,7 @@ def test_revenirea_reala_schimba_modelul_activ_in_registru(es, tmp_path):
                               pipelines_cfg=CFG, models_root=tmp_path, rollback=rollback)
     c = TestClient(app, follow_redirects=False)
     csrf = login(c)
-    c.post("/p/executie_web/rollback", data={"csrf": csrf, "model_hash": hashes[1]})
+    c.post("/p/executie_web/rollback", data={"csrf": csrf, "model_hash": hashes[1], "confirm": "da"})
     man = M.load_manifest(tmp_path)
     assert M.in_state(man, "executie_web", ModelState.ACTIVE).model_hash == hashes[1]
     assert M.in_state(man, "executie_web", ModelState.SHADOW).model_hash == hashes[0]
@@ -246,7 +250,7 @@ def test_decizia_asteptata_de_la_administrator(es, calls, tmp_path):
 
 
 def test_api_cu_caile_arcanna(es, calls, tmp_path):
-    c, hashes = make(es, calls, tmp_path)
+    c, hashes = make(es, calls, tmp_path, admins={"robot"})     # antrenarea prin API cere administrator
     assert c.get("/api/v1/jobs").status_code == 401
     assert c.get("/api/v1/jobs", headers={"x-arcanna-api-key": "gresit"}).status_code == 401
     h = {"x-arcanna-api-key": TOKEN}
