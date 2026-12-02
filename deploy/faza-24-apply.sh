@@ -2,34 +2,42 @@
 # =================================================================================================
 # Faza 24 (decizia invatata din etichete, in stil Arcanna) — SCRIPTUL DE APLICARE, pentru OM.
 #
-# Se ruleaza O SINGURA DATA, pe es-node-1, din checkout-ul de productie (~/lab) adus pe ramura fazei,
-# DUPA revizuirea pull request-ului:
+# Se ruleaza pe es-node-1, din checkout-ul de productie (~/lab) adus pe commitul fazei, DUPA
+# revizuirea pull request-ului. Checkout-ul il pregateste deploy/faza-24-checkout.sh (copie de
+# siguranta + patch + git stash pentru modificarile locale necomise, HEAD detasat pe commitul fazei,
+# orchestratorul oprit ca sa nu scrie cu codul nou inainte de mapping-uri):
 #
-#     cd ~/lab && git stash push -m "inainte de faza 24"   # ~/lab are modificari locale necomise
-#     git fetch origin && git checkout faza-24-decizie-invatata
-#     bash deploy/faza-24-apply.sh            # cere sudo pentru systemd
+#     bash ~/lab-faza24/deploy/faza-24-checkout.sh
+#     cd ~/lab && bash deploy/faza-24-apply.sh               # tot (cere contul elastic + sudo)
 #
-# (La 2026-11-27, ~/lab avea necomise: orchestrator.py, cycle_metrics.py, docs/pasi/pas-10-12.md si
-# comentarii in deploy/soc-orchestrator.service; ExecStart-ul instalat e acelasi cu cel din depozit.)
+# Contul elastic (parola in ~/lab/.env, ELASTIC_PASSWORD) trebuie DOAR la pasii 2-3 (indici,
+# mapping-uri, chei). Daca cel care ruleaza nu are voie sa-l foloseasca, aplicarea se imparte:
 #
-# Ce face (toate pasii sunt idempotenti: a doua rulare nu schimba nimic din ce exista deja):
-#   1. verificari (fara efecte): suntem in depozit, testele unitare trec, prompturile la zi,
-#      ExecStart-ul orchestratorului neschimbat fata de depozit;
-#   2. indicii noi soc-buckets si soc-learning-audit + campuri noi in verdicts-history / soc-metrics;
+#     bash deploy/faza-24-apply.sh --admin        # OMUL: pasii 1-3 (contul elastic; fara sudo)
+#     bash deploy/faza-24-apply.sh --fara-admin   # oricine cu sudo: pasii 1, verificarea 2-3, 4-7
+#
+# Codul SOC-ului nu foloseste contul elastic (L7).
+#
+# Ce face (toti pasii sunt idempotenti: a doua rulare nu schimba nimic din ce exista deja; orice
+# eroare opreste scriptul — set -euo pipefail, fiecare apel HTTP verificat):
+#   1. verificari (fara efecte): depozitul fazei, arbore curat, teste unitare, prompturi, ExecStart
+#      neschimbat fata de depozit si cu SHADOW_MODE=true;
+#   2. indicii noi soc-buckets si soc-learning-audit + campuri noi in verdicts-history / soc-metrics
+#      (si campurile fazei 26 din soc-metrics: `pipeline` se scrie la fiecare ciclu, si pe legacy);
 #   3. cheile noi: ES_LEARNING_WRITER_API_KEY (grupuri) si KIBANA_ALERT_TAGS_API_KEY (etichete pe
-#      alerte prin API-ul Kibana); valorile merg direct in soc.env, NU se afiseaza;
-#   4. setarile noi in soc.env: T1_CASCADE=shadow (cascada porneste in UMBRA), SOC_BUS=inprocess;
+#      alerte prin API-ul Kibana), verificate inainte de a fi scrise; valorile merg direct in soc.env,
+#      NU se afiseaza si nu apar in linia de comanda a vreunui proces;
+#   4. setarile noi in soc.env: T1_CASCADE=shadow (cascada porneste in UMBRA; scriptul NU pune
+#      niciodata `on`), SOC_BUS=inprocess (soc.env se copiaza intai in ~/lab-backups/);
 #   5. data/models (registrul modelelor);
-#   6. unitatile systemd noi (soc-learn, soc-learn-guard, soc-learn-gold) — unitati NOI, nicio
-#      linie ExecStart existenta nu se atinge;
-#   7. repornirea soc-orchestrator (ca sa citeasca soc.env) si verificarea ca ruleaza in umbra.
+#   6. unitatile systemd noi (soc-learn, soc-learn-guard, soc-learn-gold) — unitati NOI; nicio alta
+#      unitate nu se activeaza (timerele care tinteau web-prod raman cum le-a lasat omul);
+#   7. (re)pornirea soc-orchestrator (citeste soc.env; ExecStart neatins) si verificarea: ciclul
+#      ruleaza, fara reporniri, cascada in umbra.
 #
-# Ce NU face: nu iese din shadow mode (SHADOW_MODE ramane fortat in ExecStart), nu activeaza niciun
-# model (o face controlorul, din etichete umane, dupa conditiile din docs/pasi/pas-24.md), nu atinge
-# web-prod, nu sterge nimic. Revenire: deploy/faza-24-rollback.sh.
-#
-# Parola contului elastic se citeste din ~/lab/.env (ELASTIC_PASSWORD), ca la celelalte scripturi
-# din deploy/es-node-1/; codul SOC-ului nu foloseste contul elastic (L7).
+# Ce NU face: nu iese din shadow mode (SHADOW_MODE ramane fortat in ExecStart), nu modifica nicio
+# linie ExecStart, nu activeaza niciun model (o face controlorul, din etichete umane, dupa conditiile
+# din docs/pasi/pas-24.md), nu atinge web-prod, nu sterge nimic. Revenire: deploy/faza-24-rollback.sh.
 # =================================================================================================
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -38,17 +46,33 @@ ES="${ES_URL_ADMIN:-http://localhost:9200}"
 KB="${KIBANA_URL_ADMIN:-http://localhost:5601}"
 PY="$ROOT/venv/bin/python"
 ENVF="$ROOT/soc.env"
+BKDIR="$HOME/lab-backups"
+SYSTEMD_DIR="${SYSTEMD_DIR:-/etc/systemd/system}"
+
+MODE=all
+case "${1:-}" in
+  "") ;;
+  --admin) MODE="admin" ;;
+  --fara-admin) MODE="noadmin" ;;
+  *) echo "folosire: $0 [--admin | --fara-admin]" >&2; exit 2 ;;
+esac
 
 say() { printf '\n== %s\n' "$*"; }
 ok()  { printf '   OK  %s\n' "$*"; }
 die() { printf '   EROARE  %s\n' "$*" >&2; exit 1; }
+# shellcheck disable=SC2154  # rc e atribuit in textul trap-ului
+trap 'rc=$?; [ $rc -eq 0 ] || printf "\n   Aplicarea s-a oprit (cod %s). Pasii terminati raman (idempotenti): repara si ruleaza din nou, sau deploy/faza-24-rollback.sh. Daca orchestratorul e oprit: sudo systemctl start soc-orchestrator\n" "$rc" >&2' EXIT
 
-# set_env CHEIE VALOARE: adauga sau inlocuieste linia CHEIE=... in soc.env (600). Valoarea nu se
-# afiseaza (poate fi o cheie). Idempotent: aceeasi valoare -> fisierul ramane identic.
+# set_env CHEIE: adauga sau inlocuieste linia CHEIE=... in soc.env (600). Valoarea vine pe stdin
+# (nu in argv, unde ar fi vizibila in `ps`) si nu se afiseaza. Idempotent: aceeasi valoare ->
+# fisierul ramane identic.
 set_env() {
-  "$PY" - "$ENVF" "$1" "$2" <<'PYEOF'
+  "$PY" -c '
 import os, sys
-path, key, val = sys.argv[1], sys.argv[2], sys.argv[3]
+path, key = sys.argv[1], sys.argv[2]
+val = sys.stdin.read().strip()
+if not val or "\n" in val:
+    sys.exit("valoare goala sau pe mai multe linii pentru " + key)
 lines = open(path, encoding="utf-8").read().splitlines() if os.path.exists(path) else []
 out, done = [], False
 for l in lines:
@@ -67,47 +91,93 @@ if not os.path.exists(path) or open(path, encoding="utf-8").read() != new:
         f.write(new)
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
-PYEOF
+' "$ENVF" "$1"
 }
 has_env() { grep -qE "^$1=." "$ENVF"; }
+get_env() { grep -E "^$1=" "$ENVF" | tail -1 | cut -d= -f2- | sed -E 's/^"(.*)"$/\1/'; }
+
+# Apelurile cu contul elastic: antetul de autentificare vine dintr-un fisier de configurare curl
+# (process substitution), nu din argv. adm METODA CALE [CORP] -> corpul in $ADM_BODY, codul HTTP in
+# $ADM_CODE (globale: adm se cheama direct, NU in $(...), altfel ele se pierd in subshell). Nu iese
+# singur la un cod HTTP neasteptat: apelantul verifica $ADM_CODE.
+ADM_B64="" ADM_BODY="" ADM_CODE=""
+adm() {
+  local method=$1 path=$2 data=${3:-} out
+  local args=(-sS -o - -w '\n%{http_code}' -X "$method" -H 'Content-Type: application/json' -H 'kbn-xsrf: soc')
+  [ -z "$data" ] || args+=(--data-binary "$data")
+  out=$(curl "${args[@]}" -K <(printf 'header = "Authorization: Basic %s"\n' "$ADM_B64") "$path") \
+    || die "$method $path: conexiune esuata"
+  ADM_CODE=${out##*$'\n'}
+  ADM_BODY=${out%$'\n'*}
+}
+# Cu o cheie API (aceeasi idee: cheia nu apare in argv).
+withkey() {
+  local key=$1; shift
+  curl -sS -K <(printf 'header = "Authorization: ApiKey %s"\n' "$key") "$@"
+}
+# PUT de mapping / index: 200 sau oprire, cu motivul dat de Elasticsearch (fara secrete).
+adm_put() {
+  local path=$1 body=$2 what=$3
+  adm PUT "$ES/$path" "$body"
+  [ "$ADM_CODE" = 200 ] || die "$what: HTTP $ADM_CODE: ${ADM_BODY:0:400}"
+  ok "$what"
+}
+# Indexul exista? (GET: 200 = exista, 404 = nu; alt cod = oprire.)
+adm_exists() {
+  adm GET "$ES/$1"
+  case "$ADM_CODE" in 200) return 0 ;; 404) return 1 ;; *) die "GET $1: HTTP $ADM_CODE" ;; esac
+}
 
 # ---------------------------------------------------------------------------------------------
 say "1. Verificari (fara efecte)"
-# Depozitul e cel asteptat si contine fisierele fazei.
 [ -f "$ROOT/config/pipelines.yml" ] && [ -f "$ROOT/elasticlab/tier1/cascade.py" ] \
   || die "nu sunt pe ramura fazei 24 (lipsesc config/pipelines.yml / elasticlab/tier1/cascade.py)"
 [ -f "$ENVF" ] || die "lipseste $ENVF"
 [ -x "$PY" ] || die "lipseste venv-ul de productie ($PY)"
 # Fara modificari locale necomise pe fisierele urmarite: altfel nu stim ce cod ruleaza.
-[ -z "$(git status --porcelain --untracked-files=no)" ] || die "modificari locale necomise in $ROOT (git stash)"
-# Parola elastic, citita fara afisare.
-PW=$(grep -E '^ELASTIC_PASSWORD=' "$ROOT/.env" | head -1 | cut -d= -f2- | tr -d '"'"'"'')
-[ -n "$PW" ] || die "ELASTIC_PASSWORD lipsa in .env"
-AUTH=(-u "elastic:$PW")
-# Testele unitare (fara ES si fara model): o regresie de cod opreste aplicarea.
-ES_API_KEY=x "$PY" -m pytest -q -p no:cacheprovider tests >/tmp/faza24-pytest.txt 2>&1 \
+[ -z "$(git status --porcelain --untracked-files=no)" ] \
+  || die "modificari locale necomise in $ROOT (ruleaza intai deploy/faza-24-checkout.sh din worktree)"
+ok "cod: $(git rev-parse --short HEAD) ($(git symbolic-ref -q --short HEAD || echo 'HEAD detasat'))"
+# Testele unitare (fara ES si fara model), cu mediu curat: nicio cheie/adresa reala in teste.
+env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 ES_API_KEY=x \
+  "$PY" -m pytest -q -p no:cacheprovider tests >/tmp/faza24-pytest.txt 2>&1 \
   || die "testele unitare pica (vezi /tmp/faza24-pytest.txt); nu aplic nimic"
 ok "teste unitare: $(tail -1 /tmp/faza24-pytest.txt)"
 # Hash-ul prompturilor trebuie sa fie cel din MANIFEST (L9).
-ES_API_KEY=x "$PY" prompts.py --check >/dev/null || die "prompturile nu corespund MANIFEST-ului (L9)"
+env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 ES_API_KEY=x "$PY" prompts.py --check >/dev/null \
+  || die "prompturile nu corespund MANIFEST-ului (L9)"
 ok "prompturi la zi"
 # ExecStart-ul orchestratorului din depozit e acelasi cu cel instalat (L1: nu se modifica).
 want=$(grep '^ExecStart=' deploy/soc-orchestrator.service)
-have=$(grep '^ExecStart=' /etc/systemd/system/soc-orchestrator.service 2>/dev/null || true)
+have=$(grep '^ExecStart=' "$SYSTEMD_DIR/soc-orchestrator.service" 2>/dev/null || true)
 [ "$want" = "$have" ] || die "ExecStart instalat difera de cel din depozit; nu continui"
-echo "$want" | grep -q 'SHADOW_MODE=true' || die "ExecStart fara SHADOW_MODE=true"
+printf '%s\n' "$want" | grep -q '^ExecStart=/usr/bin/env SHADOW_MODE=true ' || die "ExecStart fara SHADOW_MODE=true"
 ok "ExecStart neschimbat, shadow fortat"
 
+if [ "$MODE" != noadmin ]; then
+  # Parola elastic, citita fara afisare (doar pentru pasii 2-3).
+  PW=$(grep -E '^ELASTIC_PASSWORD=' "$ROOT/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"'"'"'' || true)
+  [ -n "$PW" ] || die "ELASTIC_PASSWORD lipsa in $ROOT/.env. Pasii 2-3 cer contul elastic: omul ruleaza
+         'bash deploy/faza-24-apply.sh --admin', apoi 'bash deploy/faza-24-apply.sh --fara-admin'"
+  ADM_B64=$(printf 'elastic:%s' "$PW" | base64 -w0); unset PW
+  adm GET "$ES/_security/_authenticate"
+  [ "$ADM_CODE" = 200 ] || die "contul elastic nu se autentifica (HTTP $ADM_CODE)"
+  ok "contul elastic se autentifica"
+fi
+
 # ---------------------------------------------------------------------------------------------
+if [ "$MODE" != noadmin ]; then
 say "2. Indicii si campurile noi"
 # soc-buckets: un document per grup (_id = bucket_id). Mapping explicit: identificatorii si valorile
 # punctelor de decizie sunt keyword (interogari term), voturile si exemplele nu se indexeaza.
-if [ "$(curl -s -o /dev/null -w '%{http_code}' "${AUTH[@]}" "$ES/soc-buckets")" = 200 ]; then
+if adm_exists soc-buckets; then
   ok "soc-buckets exista, neatins"
 else
-  curl -sf "${AUTH[@]}" -X PUT "$ES/soc-buckets" -H 'Content-Type: application/json' -d '{
+  adm_put soc-buckets '{
     "settings": {"number_of_replicas": 0},
-    "mappings": {"dynamic": false, "properties": {
+    "mappings": {"dynamic": false,
+      "dynamic_templates": [{"dp_values": {"path_match": "values.*", "mapping": {"type": "keyword"}}}],
+      "properties": {
       "bucket_id": {"type": "keyword"}, "pipeline": {"type": "keyword"}, "dp_version": {"type": "integer"},
       "values": {"type": "object", "dynamic": true},
       "count": {"type": "long"}, "first_seen": {"type": "date"}, "last_seen": {"type": "date"},
@@ -121,26 +191,27 @@ else
         "at": {"type": "date"}}},
       "votes": {"type": "object", "enabled": false}, "examples": {"type": "object", "enabled": false},
       "tier2_summary": {"type": "object", "enabled": false}
-    }}}' >/dev/null && ok "soc-buckets creat"
+    }}}' "soc-buckets creat"
 fi
 # Valorile punctelor de decizie: keyword dinamic (sunt categorii scurte, din multimi inchise).
-curl -sf "${AUTH[@]}" -X PUT "$ES/soc-buckets/_mapping" -H 'Content-Type: application/json' -d '{
-  "dynamic_templates": [{"dp_values": {"path_match": "values.*", "mapping": {"type": "keyword"}}}]}' >/dev/null \
-  && ok "soc-buckets: values.* keyword"
+adm_put soc-buckets/_mapping '{
+  "dynamic_templates": [{"dp_values": {"path_match": "values.*", "mapping": {"type": "keyword"}}}]}' \
+  "soc-buckets: values.* keyword"
 # soc-learning-audit: auditul buclei de invatare (tranzitiile modelelor), doar adaugare.
-if [ "$(curl -s -o /dev/null -w '%{http_code}' "${AUTH[@]}" "$ES/soc-learning-audit")" = 200 ]; then
+if adm_exists soc-learning-audit; then
   ok "soc-learning-audit exista, neatins"
 else
-  curl -sf "${AUTH[@]}" -X PUT "$ES/soc-learning-audit" -H 'Content-Type: application/json' -d '{
+  adm_put soc-learning-audit '{
     "settings": {"number_of_replicas": 0},
     "mappings": {"properties": {"@timestamp": {"type": "date"}, "type": {"type": "keyword"},
       "pipeline": {"type": "keyword"}, "model_hash": {"type": "keyword"}, "from_state": {"type": "keyword"},
-      "to_state": {"type": "keyword"}, "actor": {"type": "keyword"}, "reason": {"type": "text"}}}}' >/dev/null \
-    && ok "soc-learning-audit creat"
+      "to_state": {"type": "keyword"}, "actor": {"type": "keyword"}, "reason": {"type": "text"}}}}' \
+    "soc-learning-audit creat"
 fi
 # verdicts-history: campul `cascade` (doar cu T1_CASCADE != off) si bucket_id, ca keyword/boolean.
-# PUT _mapping doar ADAUGA campuri; daca exista deja cu acelasi tip, e fara efect.
-curl -sf "${AUTH[@]}" -X PUT "$ES/verdicts-history/_mapping" -H 'Content-Type: application/json' -d '{
+# PUT _mapping doar ADAUGA campuri; daca exista deja cu acelasi tip, e fara efect; cu alt tip
+# (mapat dinamic de codul nou pornit inainte de acest pas) Elasticsearch refuza si scriptul se opreste.
+adm_put verdicts-history/_mapping '{
   "properties": {"bucket_id": {"type": "keyword"},
     "cascade": {"properties": {"mode": {"type": "keyword"}, "pipeline": {"type": "keyword"},
       "dp_version": {"type": "integer"}, "bucket_id": {"type": "keyword"}, "step": {"type": "keyword"},
@@ -150,16 +221,27 @@ curl -sf "${AUTH[@]}" -X PUT "$ES/verdicts-history/_mapping" -H 'Content-Type: a
       "model_hash": {"type": "keyword"}, "source": {"type": "keyword"}, "decision": {"type": "keyword"},
       "confidence": {"type": "integer"}, "outlier": {"type": "boolean"}, "error": {"type": "keyword"},
       "shadow_model_hash": {"type": "keyword"}, "shadow_would_close": {"type": "boolean"}}}}}' \
-  >/dev/null && ok "verdicts-history: cascade.* mapat"
-# soc-metrics: rezumatul cascadei pe ciclu si documentele buclei de invatare.
-curl -sf "${AUTH[@]}" -X PUT "$ES/soc-metrics/_mapping" -H 'Content-Type: application/json' -d '{
+  "verdicts-history: cascade.* mapat"
+# soc-metrics: rezumatul cascadei pe ciclu si documentele buclei de invatare (type=cascade_*);
+# plus campurile fazei 26 (deploy/es-node-1/faza26-setup.sh): `pipeline` apare in fiecare
+# document type=cycle al codului nou, deci trebuie mapat INAINTE de primul ciclu.
+adm_put soc-metrics/_mapping '{
   "properties": {"cascade": {"properties": {"mode": {"type": "keyword"}, "would_close": {"type": "long"},
       "closed": {"type": "long"}, "control": {"type": "long"}, "errors": {"type": "long"},
-      "outliers": {"type": "long"}, "steps": {"type": "object", "dynamic": true}}},
+      "outliers": {"type": "long"}, "steps": {"type": "object", "dynamic": true},
+      "attack": {"properties": {"precision": {"type": "float"}, "recall": {"type": "float"}, "f1": {"type": "float"}}},
+      "benign": {"properties": {"precision": {"type": "float"}, "recall": {"type": "float"}, "f1": {"type": "float"}}}}},
     "pipeline_id": {"type": "keyword"}, "model_hash": {"type": "keyword"},
     "from_state": {"type": "keyword"}, "to_state": {"type": "keyword"}, "actor": {"type": "keyword"},
-    "active_hash": {"type": "keyword"}, "shadow_hash": {"type": "keyword"}, "passed": {"type": "boolean"}}}' \
-  >/dev/null && ok "soc-metrics: campurile fazei 24 mapate"
+    "active_hash": {"type": "keyword"}, "shadow_hash": {"type": "keyword"}, "passed": {"type": "boolean"},
+    "pipeline": {"type": "keyword"}, "flood_cases": {"type": "long"},
+    "intake": {"properties": {
+      "citite": {"type": "long"}, "consumate": {"type": "long"}, "amanate": {"type": "long"},
+      "cazuri": {"type": "long"}, "grupate": {"type": "long"}, "in_potop": {"type": "long"},
+      "incidente_potop": {"type": "long"}, "critice": {"type": "long"},
+      "critice_notificate": {"type": "long"}, "respinse": {"type": "long"},
+      "pagini": {"type": "long"}, "trunchiat": {"type": "boolean"}}}}}' \
+  "soc-metrics: campurile fazelor 24 si 26 mapate"
 
 # ---------------------------------------------------------------------------------------------
 say "3. Cheile noi (valorile merg direct in soc.env, nu se afiseaza)"
@@ -168,86 +250,208 @@ say "3. Cheile noi (valorile merg direct in soc.env, nu se afiseaza)"
 if has_env ES_LEARNING_WRITER_API_KEY; then
   ok "ES_LEARNING_WRITER_API_KEY exista in soc.env, neatinsa"
 else
-  enc=$(curl -sf "${AUTH[@]}" -X POST "$ES/_security/api_key" -H 'Content-Type: application/json' -d '{
+  adm POST "$ES/_security/api_key" '{
     "name": "soc-learning-writer", "role_descriptors": {"learn": {"indices": [
       {"names": ["soc-buckets"], "privileges": ["read", "create_doc", "index", "view_index_metadata"]},
       {"names": ["soc-learning-audit"], "privileges": ["create_doc", "read"]},
-      {"names": ["verdicts-history", "soc-metrics"], "privileges": ["read"]}]}}}' \
-    | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["encoded"])')
-  set_env ES_LEARNING_WRITER_API_KEY "$enc"; unset enc
+      {"names": ["verdicts-history", "soc-metrics"], "privileges": ["read"]}]}}}'
+  [ "$ADM_CODE" = 200 ] || die "cheia soc-learning-writer: HTTP $ADM_CODE"
+  printf '%s' "$ADM_BODY" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["encoded"])' \
+    | set_env ES_LEARNING_WRITER_API_KEY
+  ADM_BODY=""
   ok "ES_LEARNING_WRITER_API_KEY adaugata"
 fi
+
 # KIBANA_ALERT_TAGS_API_KEY: doar API-ul Kibana de etichete pe alerte (POST
-# /api/detection_engine/signals/tags). Privilegiul de functie al Security Solution se ia din
-# GET /api/features al versiunii instalate (id-ul difera intre versiuni: siem, siemV2, ...).
-# Kibana actualizeaza etichetele cu drepturile cheii, deci cheia are write pe indexul de alerte
-# al spatiului default; codul SOC-ului o foloseste DOAR prin API-ul de etichete (ops/kibana_tags.py).
+# /api/detection_engine/signals/tags). Privilegiul de functie se ia din GET /api/features al
+# versiunii instalate: cea mai noua versiune a functiei Security (siem, siemV2, ...) si, daca
+# exista in versiunea instalata, cea mai noua functie separata pentru alerte
+# (securitySolutionAlerts*). Kibana actualizeaza etichetele cu drepturile cheii, deci cheia are
+# write pe indexul de alerte al spatiului default; codul SOC-ului o foloseste DOAR prin API-ul de
+# etichete (ops/kibana_tags.py). Cheia se verifica printr-un apel real pe un id inexistent (0
+# alerte atinse) INAINTE de a fi scrisa in soc.env; daca e refuzata, se invalideaza.
 if has_env KIBANA_ALERT_TAGS_API_KEY; then
   ok "KIBANA_ALERT_TAGS_API_KEY exista in soc.env, neatinsa"
 else
-  feat=$(curl -sf "${AUTH[@]}" "$KB/api/features" | "$PY" -c '
+  adm GET "$KB/api/features"
+  [ "$ADM_CODE" = 200 ] || die "GET /api/features: HTTP $ADM_CODE"
+  priv=$(printf '%s' "$ADM_BODY" | "$PY" -c '
 import json, re, sys
-ids = [f["id"] for f in json.load(sys.stdin) if re.fullmatch(r"siem(V\d+)?", f.get("id", ""))]
-ids.sort(key=lambda i: int(i[5:] or 1))
-print(ids[-1] if ids else "")')
-  [ -n "$feat" ] || die "nu gasesc functia Security Solution in /api/features"
-  enc=$(curl -sf "${AUTH[@]}" -X POST "$ES/_security/api_key" -H 'Content-Type: application/json' -d '{
+ids = [f.get("id", "") for f in json.load(sys.stdin)]
+def latest(pat):
+    m = [(int(r.group(1) or 1), i) for i in ids if (r := re.fullmatch(pat, i))]
+    return max(m)[1] if m else None
+out = [x for x in (latest(r"siem(?:V(\d+))?"), latest(r"securitySolutionAlerts(?:V(\d+))?")) if x]
+print(json.dumps(["feature_" + i + ".all" for i in out]))')
+  [ "$priv" != "[]" ] || die "nu gasesc functia Security Solution in /api/features"
+  ok "privilegii Kibana alese: $priv"
+  adm POST "$ES/_security/api_key" '{
     "name": "soc-alert-tags", "role_descriptors": {"tags": {
       "indices": [{"names": [".alerts-security.alerts-default", ".internal.alerts-security.alerts-default-*"],
                    "privileges": ["read", "write", "view_index_metadata", "maintenance"]}],
-      "applications": [{"application": "kibana-.kibana", "privileges": ["feature_'"$feat"'.all"],
-                        "resources": ["space:default"]}]}}}' \
-    | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["encoded"])')
-  set_env KIBANA_ALERT_TAGS_API_KEY "$enc"; unset enc
-  ok "KIBANA_ALERT_TAGS_API_KEY adaugata (functia $feat)"
+      "applications": [{"application": "kibana-.kibana", "privileges": '"$priv"',
+                        "resources": ["space:default"]}]}}}'
+  [ "$ADM_CODE" = 200 ] || die "cheia soc-alert-tags: HTTP $ADM_CODE"
+  kid=$(printf '%s' "$ADM_BODY" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+  enc=$(printf '%s' "$ADM_BODY" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["encoded"])')
+  ADM_BODY=""
+  # Proba: aceeasi cerere ca ops/kibana_tags.py, pe un id de alerta care nu exista.
+  code=$(withkey "$enc" -o /dev/null -w '%{http_code}' -X POST "$KB/api/detection_engine/signals/tags" \
+           -H 'kbn-xsrf: soc' -H 'Content-Type: application/json' -H 'elastic-api-version: 2023-10-31' \
+           --data-binary '{"ids": ["soc-faza24-proba-inexistent"], "tags": {"tags_to_add": ["soc-decizie:pasul-4"], "tags_to_remove": []}}' \
+         || echo 000)
+  if [ "$code" != 200 ]; then
+    adm DELETE "$ES/_security/api_key" "{\"ids\": [\"$kid\"]}" || true
+    die "cheia de etichete Kibana refuzata la proba (HTTP $code; privilegii $priv); cheia a fost invalidata.
+         Verifica id-ul functiei Security in Kibana 9.5 (GET /api/features) si ruleaza din nou."
+  fi
+  printf '%s' "$enc" | set_env KIBANA_ALERT_TAGS_API_KEY
+  unset enc
+  ok "KIBANA_ALERT_TAGS_API_KEY adaugata (proba pe API-ul de etichete: 200)"
 fi
-# Verificari de drept minim (coduri HTTP asteptate, fara continut).
-LK=$(grep '^ES_LEARNING_WRITER_API_KEY=' "$ENVF" | cut -d= -f2-)
-printf '   cheia de invatare: citire soc-buckets (asteptat 200): %s\n' \
-  "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: ApiKey $LK" "$ES/soc-buckets/_count")"
-printf '   cheia de invatare: scriere verdicts-history (asteptat 403): %s\n' \
-  "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: ApiKey $LK" -X POST "$ES/verdicts-history/_doc" \
-     -H 'Content-Type: application/json' -d '{"probe": true}')"
-unset LK
+fi   # MODE != noadmin
+
+# ---------------------------------------------------------------------------------------------
+say "2-3. Verificarea indicilor, mapping-urilor si cheilor (fara contul elastic)"
+if ! { has_env ES_LEARNING_WRITER_API_KEY && has_env KIBANA_ALERT_TAGS_API_KEY; }; then
+  die "cheile fazei lipsesc din soc.env: omul ruleaza intai 'bash deploy/faza-24-apply.sh --admin'"
+fi
+# Dreptul minim al cheii de invatare, fara efecte (_has_privileges nu scrie nimic).
+hp=$(withkey "$(get_env ES_LEARNING_WRITER_API_KEY)" -X POST "$ES/_security/user/_has_privileges" \
+       -H 'Content-Type: application/json' --data-binary '{"index": [
+         {"names": ["soc-buckets"], "privileges": ["read", "index"]},
+         {"names": ["soc-learning-audit"], "privileges": ["create_doc"]},
+         {"names": ["verdicts-history"], "privileges": ["read", "write", "delete"]},
+         {"names": ["soc-buckets"], "privileges": ["delete", "delete_index"]}]}') \
+  || die "cheia de invatare: _has_privileges esuat"
+printf '%s' "$hp" | "$PY" -c '
+import json, sys
+d = json.load(sys.stdin)["index"]
+want = {("soc-buckets", "read"): True, ("soc-buckets", "index"): True,
+        ("soc-learning-audit", "create_doc"): True, ("verdicts-history", "read"): True,
+        ("verdicts-history", "write"): False, ("verdicts-history", "delete"): False,
+        ("soc-buckets", "delete"): False, ("soc-buckets", "delete_index"): False}
+bad = [f"{i}:{p}={d[i][p]}" for (i, p), v in want.items() if d[i][p] is not v]
+sys.exit("cheia de invatare are alte drepturi decat cele asteptate: " + ", ".join(bad) if bad else 0)' \
+  || die "drepturile cheii de invatare"
+ok "cheia de invatare: citire/scriere soc-buckets, adaugare soc-learning-audit, fara scriere/stergere in rest"
+# Indicii exista si campurile cheie sunt mapate (citire cu cheia de invatare).
+for idx in soc-buckets soc-learning-audit; do
+  c=$(withkey "$(get_env ES_LEARNING_WRITER_API_KEY)" -o /dev/null -w '%{http_code}' "$ES/$idx/_count") || c=000
+  [ "$c" = 200 ] || die "$idx nu se poate citi cu cheia de invatare (HTTP $c); ruleaza --admin"
+done
+ok "soc-buckets si soc-learning-audit exista"
+has_env ES_READER_API_KEY || die "ES_READER_API_KEY lipsa in soc.env (verificarea mapping-urilor)"
+"$PY" - "$ES" <<'PYEOF' || die "mapping-urile fazei lipsesc sau au alt tip; ruleaza --admin"
+import json, os, sys, urllib.request
+es = sys.argv[1]
+# GET _mapping cere view_index_metadata: cheia de citire larga (ES_READER_API_KEY) il are.
+key = next(l.split("=", 1)[1].strip().strip('"') for l in open("soc.env", encoding="utf-8")
+           if l.startswith("ES_READER_API_KEY="))
+want = {"verdicts-history": {"cascade.pipeline": "keyword", "cascade.step": "keyword", "bucket_id": "keyword"},
+        "soc-metrics": {"cascade.mode": "keyword", "pipeline": "keyword", "model_hash": "keyword"}}
+bad = []
+for idx, fields in want.items():
+    req = urllib.request.Request(f"{es}/{idx}/_mapping/field/{','.join(fields)}",
+                                 headers={"Authorization": f"ApiKey {key}"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        got = {}
+        for m in json.load(r).values():
+            for f, v in m["mappings"].items():
+                got[f] = next(iter(v["mapping"].values())).get("type")
+    bad += [f"{idx}.{f}: {got.get(f)} (asteptat {t})" for f, t in fields.items() if got.get(f) != t]
+if bad:
+    sys.exit("; ".join(bad))
+PYEOF
+ok "mapping-urile fazelor 24/26 sunt la locul lor"
+
+if [ "$MODE" = admin ]; then
+  trap - EXIT
+  say "Gata pasii 1-3 (contul elastic). Urmeaza, cu sudo: bash deploy/faza-24-apply.sh --fara-admin"
+  exit 0
+fi
 
 # ---------------------------------------------------------------------------------------------
 say "4. Setarile noi in soc.env (L1: in soc.env, nu in ExecStart)"
+install -d -m 700 "$BKDIR"
+[ -f "$BKDIR/soc.env.pre-faza24" ] || install -m 600 "$ENVF" "$BKDIR/soc.env.pre-faza24"
+ok "copia soc.env dinainte: $BKDIR/soc.env.pre-faza24"
 # Cascada porneste in UMBRA: calculeaza si inregistreaza, nu inchide nimic. T1_CASCADE=off = oprire.
-set_env T1_CASCADE shadow;            ok "T1_CASCADE=shadow"
+# Scriptul nu pune niciodata `on` (doar omul, dupa conditiile din docs/pasi/pas-24.md).
+printf 'shadow' | set_env T1_CASCADE
+[ "$(get_env T1_CASCADE)" = shadow ] || die "T1_CASCADE nu e shadow in soc.env"
+ok "T1_CASCADE=shadow"
 # Magistrala in proces (implicita); RabbitMQ ramane dezactivat.
-set_env SOC_BUS inprocess;            ok "SOC_BUS=inprocess"
+printf 'inprocess' | set_env SOC_BUS;                     ok "SOC_BUS=inprocess"
 # Oprirea de urgenta fara repornire: `touch data/cascade-off` -> off de la urmatorul ciclu.
-set_env CASCADE_KILL_FILE "$ROOT/data/cascade-off"; ok "CASCADE_KILL_FILE=data/cascade-off"
-set_env SOC_MODELS_DIR "$ROOT/data/models";         ok "SOC_MODELS_DIR=data/models"
+printf '%s' "$ROOT/data/cascade-off" | set_env CASCADE_KILL_FILE; ok "CASCADE_KILL_FILE=data/cascade-off"
+printf '%s' "$ROOT/data/models" | set_env SOC_MODELS_DIR;         ok "SOC_MODELS_DIR=data/models"
 
 # ---------------------------------------------------------------------------------------------
 say "5. Registrul modelelor"
 install -d -m 750 "$ROOT/data/models" && ok "data/models (750)"
 
 # ---------------------------------------------------------------------------------------------
-say "6. Unitatile systemd noi (cer sudo)"
+say "6. Unitatile systemd noi (cer sudo); DOAR soc-learn*, nicio alta unitate"
 for u in soc-learn soc-learn-guard soc-learn-gold; do
   for ext in service timer; do
     # install e idempotent: acelasi continut -> acelasi fisier.
-    sudo install -m 644 "deploy/$u.$ext" "/etc/systemd/system/$u.$ext"
+    sudo install -m 644 "deploy/$u.$ext" "$SYSTEMD_DIR/$u.$ext"
   done
 done
 sudo systemctl daemon-reload
 sudo systemctl enable --now soc-learn.timer soc-learn-guard.timer soc-learn-gold.timer
-ok "timere: $(systemctl list-timers --no-pager 'soc-learn*' | grep -c soc-learn) active"
+n=$(systemctl list-timers --all --no-pager 'soc-learn*' | grep -c 'soc-learn' || true)
+[ "$n" -ge 3 ] || die "timerele soc-learn* nu sunt programate ($n din 3)"
+ok "timere soc-learn*: $n programate"
 
 # ---------------------------------------------------------------------------------------------
-say "7. Repornirea orchestratorului (citeste soc.env; ExecStart neatins)"
+say "7. (Re)pornirea orchestratorului (citeste soc.env; ExecStart neatins)"
+T0=$(date +%s)
 sudo systemctl restart soc-orchestrator
-sleep 20
-systemctl is-active --quiet soc-orchestrator || die "soc-orchestrator nu ruleaza dupa repornire"
+r0=$(systemctl show -p NRestarts --value soc-orchestrator)
+# Asteptam primul ciclu in jurnal (citirea alertelor + scrierea metricilor), cel mult 4 minute.
+for _ in $(seq 1 48); do
+  sleep 5
+  systemctl is-active --quiet soc-orchestrator || die "soc-orchestrator nu ruleaza dupa pornire (journalctl -u soc-orchestrator)"
+  log=$(sudo journalctl -u soc-orchestrator --since "@$T0" --no-pager -o cat)
+  if grep -qE 'ciclu 1:|EROARE in ciclul 1' <<<"$log"; then break; fi
+done
+log=$(sudo journalctl -u soc-orchestrator --since "@$T0" --no-pager -o cat)
+grep -qE 'ciclu 1:' <<<"$log" || die "primul ciclu nu a aparut in jurnal in 4 minute"
+if grep -qE 'Traceback|EROARE in ciclul' <<<"$log"; then
+  die "erori in jurnal dupa pornire (journalctl -u soc-orchestrator)"
+fi
+[ "$(systemctl show -p NRestarts --value soc-orchestrator)" = "$r0" ] || die "soc-orchestrator a repornit singur"
 have2=$(systemctl cat soc-orchestrator | grep '^ExecStart=')
 [ "$have2" = "$want" ] || die "ExecStart s-a schimbat (nu ar trebui)"
-ok "soc-orchestrator activ; ExecStart identic; SHADOW_MODE fortat"
+grep -E '^\[(dedup|intrare)\]|ciclu 1:' <<<"$log" | sed 's/^/   | /' || true
+ok "soc-orchestrator activ, primul ciclu fara erori; ExecStart identic; SHADOW_MODE fortat"
+# Modul cascadei vazut de cod cu exact soc.env-ul serviciului (si fisierul de oprire).
+cm=$("$PY" - "$ENVF" <<'PYEOF'
+import sys
+env = {}
+for l in open(sys.argv[1], encoding="utf-8"):
+    l = l.strip()
+    if l and not l.startswith("#") and "=" in l:
+        k, v = l.split("=", 1)
+        env[k.strip()] = v.strip().strip('"')
+from elasticlab.tier1.cascade import current_mode
+print(current_mode(env).value)
+PYEOF
+)
+if [ "$cm" != shadow ]; then
+  [ ! -e "$ROOT/data/cascade-off" ] || die "cascada: off, pentru ca exista data/cascade-off (oprirea de urgenta,
+         pusa de om sau de faza-24-rollback.sh). Daca vrei umbra: rm $ROOT/data/cascade-off (efect la ciclul urmator)"
+  die "cascada vazuta de cod: '$cm' (asteptat shadow)"
+fi
+ok "cascada: shadow"
 # O rulare uscata a buclei de invatare (fara --scrie): arata etichetele si conditiile de activare.
-( set -a; . "$ENVF"; set +a; SHADOW_MODE=true "$PY" tier3.py --once --invatare --iesire data/tier3 ) \
+# shellcheck disable=SC1090
+( set -a; . "$ENVF"; set +a; SHADOW_MODE=true "$PY" tier3.py --once --invatare --iesire data/tier3 ) 2>&1 \
   | tail -3 || true
 
+trap - EXIT
 say "Gata. Cascada ruleaza in UMBRA. Urmatorii pasi ai omului:"
 cat <<'EOT'
    - (optional) mai multi oameni in interfata: `python3 label_ui.py --hash-parola NUME`, apoi
