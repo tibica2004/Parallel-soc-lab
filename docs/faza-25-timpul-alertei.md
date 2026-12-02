@@ -1,3 +1,6 @@
+> STARE 2026-12-02: IMPLEMENTAT (elasticlab/core/eventtime.py). Document de proiectare al fazei, pastrat ca referinta; poarta
+> harness-ului pe aceasta schimbare NU a rulat (gazdele-tinta sterse; DE_FACUT.md, sectiunea 2).
+
 # Faza 25 — timpul alertei: inventar si decizii
 
 Ramura `faza-25-timpul-alertei`, din `faza-24-structura-pachet`. Plan: docs/plan-refactorizare.md.

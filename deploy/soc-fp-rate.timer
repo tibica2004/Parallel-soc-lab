@@ -4,6 +4,7 @@ Description=Agentic SOC - raport FP la 6 ore
 [Timer]
 OnCalendar=*-*-* 00,06,12,18:10:00
 Persistent=true
+RandomizedDelaySec=2min
 
 [Install]
 WantedBy=timers.target

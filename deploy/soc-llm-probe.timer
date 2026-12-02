@@ -1,0 +1,10 @@
+[Unit]
+Description=Agentic SOC - sonda LLM la fiecare minut
+
+[Timer]
+OnCalendar=*-*-* *:*:30
+AccuracySec=1s
+# La minut: fara Persistent (o rulare ratata nu se recupereaza, vine urmatoarea).
+
+[Install]
+WantedBy=timers.target

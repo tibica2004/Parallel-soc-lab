@@ -331,7 +331,7 @@ def decide_status(triage: StaticTriage | None) -> tuple[Status, Reason]:
     if triage.confidence < MIN_CONFIDENCE:
         return Status.escalated, Reason.low_confidence
     if not triage.is_true_positive:
-        # Masurat 2026-11-02 (experiments/static_v2_eval.py): qwen3:14b a dat "adevarat pozitiv"
+        # Masurat 2026-11-02 (results/static-v2-eval-2026-11-02-0841.txt): qwen3:14b a dat "adevarat pozitiv"
         # cu incredere 90 pe 3/3 fals pozitive verificate manual, chiar cu validarea vizibila.
         # Un model nesigur nu inchide nimic: parerea "FP" merge la om, marcata ca atare.
         # Inchiderea automata ramane doar cea decisa de cod (upstream_core).

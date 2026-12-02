@@ -1,7 +1,7 @@
-# Regula de importuri (faza 24, docs/plan-refactorizare.md). Rulare: `lint-imports` din radacina.
-# Pana in faza 33 incalcarile se LISTEAZA (docs/faza-24-importuri.md), nu se repara; in faza 33
-# regula devine obligatorie. import-linter nu e in requirements: se instaleaza separat, nu in venv-ul
-# de productie.
+# Regula de importuri a monolitului modular (docs/arhitectura-monolit-modular.md). Rulare: `lint-imports`
+# din radacina sau `make lint`. OBLIGATORIE: 8 contracte, 0 incalcate; CI (.github/workflows/ci.yml) pica
+# la prima incalcare. import-linter (2.17) nu e in requirements: se instaleaza separat, nu in venv-ul de
+# productie (README.md, "Dezvoltare").
 [importlinter]
 root_package = elasticlab
 

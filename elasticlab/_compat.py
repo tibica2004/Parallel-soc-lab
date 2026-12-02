@@ -1,4 +1,6 @@
-"""Vechile cai ale modulelor mutate in faza 24 (docs/plan-refactorizare.md). Se scoate in faza 33.
+"""Vechile cai ale modulelor mutate in faza 24 (docs/plan-refactorizare.md). Fiecare cale veche are inca
+un folosit (ExecStart, Makefile sau teste care importa pe numele vechi; verificat 2026-12-02), deci
+fisierele subtiri raman pana cand testele trec pe `elasticlab.*` (DE_FACUT.md, sectiunea 5).
 
 La fiecare cale veche (`fast_path.py` in radacina) a ramas un fisier subtire care cheama `alias()`:
 `import fast_path` intoarce ACELASI obiect de modul ca `elasticlab.tier1.fast_path` (nu o copie si

@@ -1,6 +1,7 @@
 # secrete
 soc.env
 env.sh
+.env
 *.env
 !*.env.example
 
@@ -8,9 +9,17 @@ env.sh
 __pycache__/
 *.pyc
 .venv/
-data/
+venv/
+.pytest_cache/
+.import_linter_cache/
 logs/
 *.log
 
-# stare de rulare (deduplicare Tier 3)
-results/*-stare.json
+# starea de rulare a serviciilor (dedup, modele, cache-uri, snapshot-ul webroot-ului)
+data/
+
+# iesirile rularilor (harness, porti, ablatie, experimente) nu se comit; rezultatele de
+# REFERINTA citate in documentatie sunt deja urmarite (results/README.md) si raman asa.
+# O rulare noua care devine referinta se adauga explicit: git add -f results/<fisier>
+results/*
+!results/README.md

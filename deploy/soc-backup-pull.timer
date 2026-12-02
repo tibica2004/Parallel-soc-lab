@@ -4,6 +4,7 @@ Description=Agentic SOC - pull backup web-prod la 02:15 (dupa backup-ul de la 01
 [Timer]
 OnCalendar=*-*-* 02:15:00
 Persistent=true
+RandomizedDelaySec=5min
 
 [Install]
 WantedBy=timers.target

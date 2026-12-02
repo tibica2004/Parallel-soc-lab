@@ -1,3 +1,7 @@
+> STARE 2026-12-02: gazda web-prod a fost stearsa pe 2026-11-26. Tot ce e in acest director descrie cum se
+> REFACE (impreuna cu docs/migrare.md si docs/pasi/pas-00.md ... pas-13-completari.md); nimic de aici nu ruleaza acum.
+> Scripturile nu au mai fost probate de la stergere.
+
 # web-prod
 
 Canarul de telemetrie este o copie a lui `true`; fiecare rulare produce un

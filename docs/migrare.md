@@ -1,3 +1,7 @@
+> STARE 2026-12-02: ISTORIC, folosit si ca ghid de REFACERE a gazdelor-tinta. Mutarea pe OpenStack e incheiata (2026-10-26);
+> web-prod a fost sters pe 2026-11-26. Instalarea SOC-ului pe es-node-1 se face acum cu `deploy/install.sh` (README.md, "Instalare"):
+> `deploy/install-tier3.sh` si vechiul `deploy/install.sh` citate mai jos nu mai exista in forma aceea.
+
 # Ghid: mutarea laboratorului pe OpenStack (es-node-1 + web-prod)
 
 Laboratorul vechi (VirtualBox): elastic-lab 172.20.99.220, web-prod 172.20.99.240 (Debian 13).

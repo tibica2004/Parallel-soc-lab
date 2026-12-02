@@ -7,8 +7,8 @@ hunt_path, l1_agent, elastic_tools). import-linter: 8/8 contracte (2 noi: store;
 straturile de deasupra). Regula e verificata si de `tests/test_importuri_faza24.py` (AST, cu importurile
 lenese), cu O SINGURA exceptie listata: `tier3.tier3 -> apps.orchestrator` (HuntRunner/WRITER).
 
-Regula e in `.importlinter` (import-linter 2.17). In faza 24 incalcarile se LISTEAZA; in faza 33
-regula devine obligatorie si se repara (docs/plan-refactorizare.md).
+Regula e in `.importlinter` (import-linter 2.17). **Stare 2026-12-02:** 8 contracte, 0 incalcate; regula e
+obligatorie in CI (`.github/workflows/ci.yml`, `make lint`). Restul documentului e istoricul listarii din faza 24.
 
 Rulare (import-linter NU e in venv-ul de productie; se instaleaza separat):
 

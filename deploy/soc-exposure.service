@@ -2,6 +2,7 @@
 Description=Agentic SOC - corelatie de expunere WordPress (recon pe componente vulnerabile)
 After=network-online.target docker.service soc-llm-tunnel.service
 Wants=network-online.target soc-llm-tunnel.service
+OnFailure=soc-notify-failure@%n.service
 
 [Service]
 Type=oneshot
@@ -18,3 +19,18 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=-/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once --expunere --scrie --iesire data/tier3
 TimeoutStartSec=15min
 Nice=5
+# Intarire comuna: sistem de fisiere read-only in afara de ReadWritePaths, fara privilegii noi.
+# Aplicatia sta in /home (ProtectHome=read-only, nu yes) si scrie doar sub data/.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/tiberiu/lab/data
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+UMask=0077

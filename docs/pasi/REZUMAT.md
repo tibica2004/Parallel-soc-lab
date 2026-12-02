@@ -1,3 +1,6 @@
+> STARE 2026-12-02: ISTORIC. Rezumatul e cel de la 2026-11-17 (faza 22-23, cinci gazde). Starea de azi e in README.md, punctele
+> deschise in DE_FACUT.md. Sectiunea 7 (limitarile si ce le compenseaza) ramane de referinta.
+
 # REZUMAT — starea proiectului la 2026-11-17
 
 Rezumat de sine statator: ce exista, ce merge, ce ramane. Jurnalul cronologic (cu toate

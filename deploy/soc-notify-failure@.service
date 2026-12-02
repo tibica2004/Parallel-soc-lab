@@ -1,0 +1,30 @@
+[Unit]
+Description=Agentic SOC - notificare la esecul unitatii %i (OnFailure)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=tiberiu
+WorkingDirectory=/home/tiberiu/lab
+EnvironmentFile=/home/tiberiu/lab/soc.env
+Environment=PYTHONUNBUFFERED=1
+# Carligul OnFailure= al unitatilor soc-*: un pointer pe Discord prin notificatorul existent
+# (elasticlab/ops/notify.py), cel mult unul pe ora per unitate (dedup in data/). Numele unitatii
+# vine din systemd (%i), nu din telemetrie. Fara webhook: doar o linie in jurnal. Nu esueaza
+# niciodata (notify_human nu ridica exceptii), deci nu poate intra in bucla.
+ExecStart=/home/tiberiu/lab/venv/bin/python -c "from elasticlab.ops import notify; notify.notify_human('unitatea systemd %i a esuat', 'pe es-node-1: journalctl -u %i -n 50 --no-pager', severity='high', dedup_key='unit-failed:%i', dedup_minutes=60, host='es-node-1')"
+TimeoutStartSec=60
+# Intarire comuna: sistem de fisiere read-only in afara de ReadWritePaths, fara privilegii noi.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/tiberiu/lab/data
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+UMask=0077

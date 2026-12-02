@@ -1,3 +1,6 @@
+> STARE 2026-12-02: ISTORIC. Planul e implinit (pasii 0-13; vezi docs/pasi/). Regulile lui raman in vigoare (docs/reguli.md,
+> CLAUDE.md). Ce a ramas deschis e in DE_FACUT.md; gazdele web-prod / benign-gen / lab-sink citate aici au fost sterse pe 2026-11-26.
+
 # Plan: extinderea defensiva 0-day / N-day (pasii 0-12b)
 
 Sursa: task-ul "Extindere SOC agentic Blue Team" (documentele 6, 7 si completarile G),
