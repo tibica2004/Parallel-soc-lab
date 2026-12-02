@@ -5,6 +5,12 @@ import pytest
 from pydantic import ValidationError
 
 import cases as C
+from elasticsearch import NotFoundError
+
+
+def _nf() -> NotFoundError:
+    # "lipsa" = NotFoundError; orice alta eroare de citire urca (nu se scrie un caz nou peste cel vechi)
+    return NotFoundError("nf", type("M", (), {"status": 404, "headers": {}})(), {"found": False})
 from schemas import ActionType, EntityType, EscalationReason, Verdict
 
 T0 = datetime(2026, 11, 2, 16, 0, tzinfo=timezone.utc)
@@ -72,7 +78,7 @@ def test_upsert_cu_es_fals():
     class ES:
         def get(self, index, id):
             if id not in store:
-                raise KeyError(id)
+                raise _nf()
             return {"_source": store[id]}
         def index(self, index, id, document):
             store[id] = document
@@ -92,7 +98,7 @@ def test_caz_pe_entitate_user_entity_risk():
     class ES:
         def get(self, index, id):
             if id not in store:
-                raise KeyError(id)
+                raise _nf()
             return {"_source": store[id]}
         def index(self, index, id, document):
             store[id] = document
