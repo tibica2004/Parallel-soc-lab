@@ -829,7 +829,8 @@ def test_nimic_din_decizia_sistemului_inainte_de_votul_omului_curent(es, tmp_pat
     c = make(es, tmp_path)
     csrf = login(c)
     for path in (f"/b/{B3}", f"/b/{B3}?prev={B1}"):
-        page = check_html(c.get(path))
+        # tokenul CSRF e aleator (base64): poate contine din intamplare "37" sau "ana", deci se scoate
+        page = check_html(c.get(path)).replace(csrf, "")
         for leak in (HIDDEN[:12], "73", "outlier", "malicious", "41", "37", "ana", "Explicatia deciziei",
                      "Decizia asteptata", "Ce a decis sistemul", "ar fi inchis", "a inchis"):
             assert leak not in page.split("<h2>Grup")[1], leak
