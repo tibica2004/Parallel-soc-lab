@@ -99,11 +99,13 @@ def train_candidate(p: PipelineConfig, samples: list[LabeledBucket], now: dateti
         return None, []
     art = classifier.train(p.id, p.decision_points_version, p.decision_points, train, p.thresholds)
     h = classifier.artifact_hash(art)
+    if write:
+        # Mereu (scrierea e idempotenta, numele = hash-ul): o inregistrare ramasa fara fisier pe disc
+        # ar bloca modelul in umbra cu "artefact lipsa" pana la urmatoarea schimbare de etichete.
+        M.save_artifact(root, art)
     existing = M.find(manifest, p.id, h)
     if existing is not None:
         return existing, val
-    if write:
-        M.save_artifact(root, art)
     rec = ModelRecord(pipeline=p.id, model_hash=h, algorithm=classifier.ALGORITHM,
                       dp_version=p.decision_points_version, trained_at=now, n_train=len(train),
                       n_validation=len(val),
