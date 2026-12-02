@@ -72,8 +72,20 @@ def index_trace(es, doc: dict) -> None:
     es.index(index=TRACES_IDX, document=doc)
 
 
-def write_case(es, case_id: str, doc: dict) -> None:
-    es.index(index=CASES_IDX, id=case_id, document=doc)
+def write_case(es, case_id: str, doc: dict, *, seq_no: int | None = None,
+               primary_term: int | None = None, refresh: str | None = None) -> None:
+    """Scrierea unui caz, NICIODATA oarba: cu (seq_no, primary_term) ale documentului citit (scrie
+    doar daca nimeni nu l-a schimbat intre timp) sau, fara ele, doar ca document NOU
+    (op_type=create). In ambele cazuri o scriere concurenta da ConflictError, pe care
+    store/cases._rmw o reia pe documentul proaspat. Inainte era un `index` simplu: omul care
+    inchidea cazul si orchestratorul care ii adauga un verdict isi stergeau unul altuia scrierea.
+    `refresh="wait_for"` doar pe calea omului (inchiderea se vede imediat in lista)."""
+    kw: dict = {"refresh": refresh} if refresh else {}
+    if seq_no is None or primary_term is None:
+        es.index(index=CASES_IDX, id=case_id, document=doc, op_type="create", **kw)
+    else:
+        es.index(index=CASES_IDX, id=case_id, document=doc, if_seq_no=seq_no,
+                 if_primary_term=primary_term, **kw)
 
 
 def update_verdict_label(es, doc_id: str, fields: dict, *, seq_no: int, primary_term: int) -> None:
@@ -89,9 +101,14 @@ def index_learning_audit(es, doc: dict) -> None:
 
 # ---------------- grupuri (soc-buckets) ----------------
 
-def _rmw(es, bucket_id: str, change: Callable[[dict | None], dict | None]) -> dict | None:
+def _rmw(es, bucket_id: str, change: Callable[[dict | None], dict | None],
+         refresh: str | None = None) -> dict | None:
     """Citeste-modifica-scrie cu control de concurenta (orchestratorul numara, omul voteaza, in
-    acelasi timp). `change(None)` = documentul nu exista; intoarce None = nu scrie nimic."""
+    acelasi timp). `change(None)` = documentul nu exista; intoarce None = nu scrie nimic.
+    `refresh="wait_for"`: apelul se intoarce abia cand scrierea e vizibila la cautare (caile
+    omului: vot, decizie asteptata). Calea de volum a orchestratorului (observe_bucket) ramane
+    fara: ar astepta pana la o secunda pe fiecare caz."""
+    kw: dict = {"refresh": refresh} if refresh else {}
     from elasticsearch import ConflictError, NotFoundError
     for attempt in range(RMW_RETRIES):
         if attempt:
@@ -108,10 +125,10 @@ def _rmw(es, bucket_id: str, change: Callable[[dict | None], dict | None]) -> di
             return cur
         try:
             if seq is None:
-                es.index(index=BUCKETS_IDX, id=bucket_id, document=new, op_type="create")
+                es.index(index=BUCKETS_IDX, id=bucket_id, document=new, op_type="create", **kw)
             else:
                 es.index(index=BUCKETS_IDX, id=bucket_id, document=new,
-                         if_seq_no=seq[0], if_primary_term=seq[1])
+                         if_seq_no=seq[0], if_primary_term=seq[1], **kw)
             return new
         except ConflictError:
             continue
@@ -207,9 +224,14 @@ def observe_bucket(es, key: BucketKey, decision: CascadeDecision, *, at: datetim
     return _rmw(es, key.bucket_id, change)
 
 
-def add_bucket_vote(es, bucket_id: str, vote: dict) -> dict | None:
+HUMAN_REFRESH = "wait_for"    # scrierile omului se vad la cautarea urmatoare (liste, cifre, antrenare)
+
+
+def add_bucket_vote(es, bucket_id: str, vote: dict, *, refresh: str | None = HUMAN_REFRESH) -> dict | None:
     """Votul unui om (dictionarul din labeling.build_bucket_vote). Recalculeaza consensul din
-    ultimul vot al fiecarui om. Grupul trebuie sa existe (se voteaza ce s-a vazut)."""
+    ultimul vot al fiecarui om. Grupul trebuie sa existe (se voteaza ce s-a vazut).
+    `refresh=None` doar cand apelantul voteaza mai multe grupuri la rand si asteapta o singura
+    data, la ultimul (un refresh le face vizibile pe toate cele dinainte)."""
     v = _vote_obj(vote)                    # votul nou trebuie sa fie valid; altfel eroarea urca
 
     def change(cur: dict | None) -> dict | None:
@@ -226,10 +248,11 @@ def add_bucket_vote(es, bucket_id: str, vote: dict) -> dict | None:
                    votes_attack=a, votes_benign=b, labeled_at=v.at.isoformat())
         return cur
 
-    return _rmw(es, bucket_id, change)
+    return _rmw(es, bucket_id, change, refresh)
 
 
-def set_bucket_override(es, bucket_id: str, override: dict | None, *, at: datetime) -> dict | None:
+def set_bucket_override(es, bucket_id: str, override: dict | None, *, at: datetime,
+                        refresh: str | None = HUMAN_REFRESH) -> dict | None:
     """Decizia asteptata pe grup (faza 27; "overwrite" in Arcanna): dictionarul construit de
     labeling.build_bucket_override, la actiunea unui administrator autentificat, sau None = se
     scoate si decizia finala revine la votul majoritar. Voturile nu se ating; istoricul ramane.
@@ -261,7 +284,7 @@ def set_bucket_override(es, bucket_id: str, override: dict | None, *, at: dateti
                    labeled_at=at.isoformat())
         return cur
 
-    return _rmw(es, bucket_id, change)
+    return _rmw(es, bucket_id, change, refresh)
 
 
 def set_bucket_tier2(es, bucket_id: str, *, summary: str, chain_id: str | None, at: datetime) -> dict | None:

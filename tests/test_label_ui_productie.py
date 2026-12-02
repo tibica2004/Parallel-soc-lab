@@ -10,7 +10,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
-from elasticsearch import ApiError, NotFoundError, TransportError
+from elasticsearch import ApiError, ConflictError, NotFoundError, TransportError
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -99,8 +99,9 @@ class ES:
                                     "benign": {"precision": 1.0, "recall": 0.8333, "f1": 0.9091, "support": 6}}}
         self.seq = {}
         self.down, self.missing = set(), set()
+        self.case_conflicts = 0
         self.stale = None            # daca e setat: cautarea pe soc-buckets vede aceasta stare veche
-        self.searches, self.writes, self.updates = [], [], []
+        self.searches, self.writes, self.updates, self.sources, self.refreshes = [], [], [], [], []
         self.info_calls, self.info_exc, self.opts = 0, None, None
 
     # --- avarii ---
@@ -131,22 +132,28 @@ class ES:
             raise _nf()
         return {"_id": id, "_source": dict(st[id]), "_seq_no": self.seq.get(id, 1), "_primary_term": 1}
 
-    def index(self, index, id, document, if_seq_no=None, if_primary_term=None, op_type=None):
+    def index(self, index, id, document, if_seq_no=None, if_primary_term=None, op_type=None, refresh=None):
         self._check(index)
-        if index == "soc-buckets":
+        if index in ("soc-buckets", "soc-cases"):      # nicio scriere oarba: mereu conditionata
             assert if_seq_no == self.seq.get(id, 1)
+        if self.case_conflicts and index == "soc-cases":
+            self.case_conflicts -= 1
+            raise ConflictError("version_conflict_engine_exception", meta=_meta(409), body={})
         self._store(index)[id] = document
         self.seq[id] = self.seq.get(id, 1) + 1
         self.writes.append((index, id))
+        self.refreshes.append((index, id, refresh))
 
     def update(self, index, id, doc, if_seq_no, if_primary_term):
         self._check(index)
         self.verdicts[id].update(doc)
         self.updates.append((id, doc))
 
-    def search(self, index, query=None, size=10, sort=None, from_=0, aggs=None, track_total_hits=None):
+    def search(self, index, query=None, size=10, sort=None, from_=0, aggs=None, track_total_hits=None,
+               source=None):
         self._check(index)
         self.searches.append(index)
+        self.sources.append((index, source))
         b = (query or {}).get("bool", {})
         filt, must_not = b.get("filter", []), b.get("must_not", [])
         if index in ("soc-audit", "soc-traces"):
@@ -609,7 +616,7 @@ def test_utilizator_inexistent_costa_cat_unul_real(es, tmp_path, monkeypatch):
     monkeypatch.setattr(label_ui, "check_password", lambda pw, entry: seen.append(entry) or real(pw, entry))
     c = make(es, tmp_path, users={"ana": label_ui.hash_password("parola-ana-lunga1")})
     assert c.post("/login", data={"username": "nimeni", "password": "parola-oarecare"}).status_code == 401
-    assert seen == [label_ui._DUMMY_ENTRY]                      # acelasi pbkdf2, deci acelasi timp
+    assert seen == [label_ui._dummy_entry()]                      # acelasi pbkdf2, deci acelasi timp
     assert c.post("/login", data={"username": "ana", "password": "x" * 5000}).status_code == 401
     assert len(seen) == 1                                        # parola uriasa: fara calcul
 
@@ -898,7 +905,7 @@ def test_un_vot_sosit_in_timpul_calculului_nu_lasa_cifre_vechi_in_memorie(es, tm
     c = make(es, tmp_path)
     csrf = login(c)
     monkeypatch.setattr(label_ui, "RECENT_S", -1)      # fara plasa documentului proaspat: ramane doar garda
-    real, once = BK.listing, []
+    real, once = BK.listing_info, []
 
     def listing(les, pid, *a, **k):
         rows = real(les, pid, *a, **k)
@@ -906,7 +913,7 @@ def test_un_vot_sosit_in_timpul_calculului_nu_lasa_cifre_vechi_in_memorie(es, tm
             once.append(1)
             assert c.post(f"/b/{B3}/label", data={"label": "attack", "csrf": csrf}).status_code == 303
         return rows
-    monkeypatch.setattr(BK, "listing", listing)
+    monkeypatch.setattr(BK, "listing_info", listing)
     c.get("/p/executie_web")
     assert "3 / 3" in c.get("/p/executie_web").text
 
@@ -1078,3 +1085,124 @@ def test_unitatea_systemd():
     # o instaleaza un singur script: deploy/install.sh, la pasul systemd (rulat de om, cu sudo)
     users = [s.name for s in (ROOT / "deploy").glob("*.sh") if "soc-label-ui" in s.read_text(encoding="utf-8")]
     assert users == ["install.sh"], users
+
+
+# ------------------------------------------------------------------------------------------------
+# Valul 2 (operare): coada cazurilor ordonata de cod, inchidere fara scriere pierduta, scrierile
+# omului vizibile imediat, cifrele de ansamblu fara documente intregi, autentificare inchisa la greseala
+# ------------------------------------------------------------------------------------------------
+
+
+def test_coada_la_om_e_ordonata_de_cod_dupa_prioritate_nu_dupa_ultima_atingere(es, tmp_path):
+    es.cases.clear()
+    crit_old = "aaaaaaaa-0000-4000-8000-000000000001"
+    crit_new = "aaaaaaaa-0000-4000-8000-000000000002"
+    low_touched = "aaaaaaaa-0000-4000-8000-000000000003"
+    es.cases[low_touched] = case_doc(low_touched, severity="low", updated_at="2026-12-02T23:00:00+00:00")
+    es.cases[crit_new] = case_doc(crit_new, severity="critical", opened_at="2026-12-02T09:00:00+00:00",
+                                  updated_at="2026-12-02T09:00:00+00:00")
+    es.cases[crit_old] = case_doc(crit_old, severity="critical", opened_at="2026-11-20T09:00:00+00:00",
+                                  updated_at="2026-11-20T09:00:00+00:00", escalation_reasons=["honeytoken"])
+    c = make(es, tmp_path)
+    login(c)
+    html = check_html(c.get("/cases"))
+    order = [html.index(f"/cases/{x}/close") for x in (crit_old, crit_new, low_touched)]
+    assert order == sorted(order)                       # criticul vechi primul, desi e cel mai demult atins
+    assert "termen depasit (30 min)" in html and "ordonate de cod" in html
+    assert "critical 30, high 120, medium 480, low 1440" in html
+    assert "sort_key" not in html
+    # celelalte vederi raman in ordinea ES (ultima atingere), dar arata varsta si termenul
+    assert "termen depasit" in check_html(c.get("/cases?state=all"))
+
+
+def test_coada_trunchiata_se_spune_pe_fata(es, tmp_path, monkeypatch):
+    monkeypatch.setattr(label_ui, "CASE_QUEUE_FETCH", 2)
+    for i in range(4):
+        cid = f"{i:08x}-0000-4000-8000-000000000000"
+        es.cases[cid] = case_doc(cid)
+    c = make(es, tmp_path)
+    login(c)
+    html = check_html(c.get("/cases"))
+    assert "ordonate doar cele mai recent actualizate 2" in html and html.count("/close") == 2
+    assert "page=1" not in html                          # nu se pagineaza dincolo de ce s-a citit
+
+
+def test_inchiderea_e_conditionata_asteapta_vizibilitatea_si_spune_conflictul(es, tmp_path, monkeypatch):
+    from elasticlab.store import cases as C
+    monkeypatch.setattr(C, "RMW_BACKOFF_S", 0)
+    c = make(es, tmp_path)
+    csrf = login(c)
+    es.case_conflicts = 2                                # orchestratorul scrie de doua ori intre citire si scriere
+    r = c.post(f"/cases/{CASE1}/close", data={"reason": "false_positive", "csrf": csrf})
+    assert r.headers["location"] == "/cases?msg=inchis" and es.cases[CASE1]["state"] == "closed"
+    assert es.refreshes[-1] == ("soc-cases", CASE1, "wait_for")
+    es.cases[CASE1] = case_doc(CASE1)
+    es.case_conflicts = 99                               # conflict la fiecare incercare: nimic scris, mesaj clar
+    r = c.post(f"/cases/{CASE1}/close", data={"reason": "false_positive", "csrf": csrf})
+    assert r.headers["location"] == "/cases?msg=conflict" and es.cases[CASE1]["state"] == "escalated"
+    assert "inchiderea NU a fost scrisa" in check_html(c.get("/cases?msg=conflict"))
+
+
+def test_votul_asteapta_vizibilitatea_o_singura_data_pe_formular(es, tmp_path):
+    c = make(es, tmp_path)
+    csrf = login(c)
+    assert c.post("/buckets/label", data={"bucket_ids": [B1, B3], "label": "benign", "csrf": csrf}).status_code == 303
+    assert [x for x in es.refreshes if x[0] == "soc-buckets"] == [("soc-buckets", B1, None), ("soc-buckets", B3, "wait_for")]
+    es.refreshes.clear()
+    assert c.post(f"/b/{B3}/label", data={"label": "attack", "csrf": csrf}).status_code == 303
+    assert es.refreshes == [("soc-buckets", B3, "wait_for")]
+
+
+def test_cifrele_de_ansamblu_cer_doar_campurile_lor_si_spun_plafonul(es, tmp_path, monkeypatch):
+    c = make(es, tmp_path)
+    login(c)
+    check_html(c.get("/p/executie_web"))
+    src = [s for i, s in es.sources if i == "soc-buckets" and s]
+    assert src and all("examples" not in s["includes"] and "tier2_summary" not in s["includes"] for s in src)
+    assert src[0]["excludes"] == ["votes.notes"]
+    es.sources.clear()
+    check_html(c.get("/buckets?view=all"))               # lista de grupuri are nevoie de documentul intreg
+    assert [s for i, s in es.sources if i == "soc-buckets"] == [None]
+    monkeypatch.setattr(BK, "LIST_FETCH", 2)
+    c2 = make(es, tmp_path)
+    login(c2)
+    assert "plafonul de citire" in check_html(c2.get("/p/executie_web"))
+
+
+def test_utilizatorii_gresiti_opresc_pornirea_in_loc_sa_cada_pe_parola_comuna(es, tmp_path, monkeypatch):
+    good = label_ui.hash_password("parola-ana-lunga1")
+    legacy_salt = bytes(range(16))
+    legacy = legacy_salt.hex() + ":" + hashlib.pbkdf2_hmac("sha256", b"parola-veche-lunga", legacy_salt, 200_000).hex()
+    # formatul nou tine numarul de iteratii; cel vechi (sare:hash) ramane valabil, la 200 000
+    assert good.split(":")[0] == str(label_ui.PBKDF2_ITER)
+    assert label_ui.check_password("parola-veche-lunga", legacy) and not label_ui.check_password("alta", legacy)
+    assert label_ui.parse_users(f"ana:{good},dan:{legacy}") == {"ana": good, "dan": legacy}
+    for raw in (f"ana:{good},dan:{legacy[:-1]}",          # hash scurtat cu un caracter
+                f"ana:{good},dan",                       # doar numele
+                f"ana:{good},ana:{legacy}",              # nume repetat
+                f"ana:1:{good.split(':', 1)[1]}",        # o iteratie
+                f"ana:99999999:{good.split(':', 1)[1]}",  # iteratii absurde (DoS din configurare)
+                f"Ana:{good}", ",", "ana"):
+        with pytest.raises(label_ui.ConfigError) as e:
+            label_ui.parse_users(raw)
+        assert good.split(":")[-1] not in str(e.value) and legacy.split(":")[-1] not in str(e.value)
+    # prin mediu: o singura intrare gresita opreste aplicatia (inainte: pornea cu parola comuna)
+    monkeypatch.setenv("LABEL_UI_USERS", f"ana:{good},dan:stricat")
+    monkeypatch.setenv("LABEL_UI_PASSWORD", PW)
+    with pytest.raises(label_ui.ConfigError):
+        label_ui.create_app(es=es, learning_es=es, cases_es=es, session_secret=SECRET, pipelines_cfg=CFG,
+                            models_root=tmp_path)
+    monkeypatch.setattr("sys.argv", ["label_ui.py", "--host", "127.0.0.1"])
+    assert label_ui.main() == label_ui.CONFIG_EXIT == 2
+    with pytest.raises(label_ui.ConfigError):
+        make(es, tmp_path, users={"ana": "nu-e-hash"})
+    # intrarea veche functioneaza la autentificare
+    c = make(es, tmp_path, users={"dan": legacy, "ana": good})
+    login(c, "dan", "parola-veche-lunga")
+
+
+def test_numarul_de_iteratii_din_productie_e_cel_owasp():
+    import importlib
+    src = Path(label_ui.__file__).read_text()
+    assert "PBKDF2_ITER = 600_000" in src and "PBKDF2_LEGACY_ITER = 200_000" in src
+    assert importlib.import_module("elasticlab.apps.label_ui") is not None

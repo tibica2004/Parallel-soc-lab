@@ -40,7 +40,7 @@ class FakeES:
             raise NotFoundError("nf", meta=type("M", (), {"status": 404})(), body={})
         return {"_id": id, "_source": dict(self.docs[id]), "_seq_no": self.seq[id], "_primary_term": 1}
 
-    def index(self, index, id, document, if_seq_no=None, if_primary_term=None, op_type=None):
+    def index(self, index, id, document, if_seq_no=None, if_primary_term=None, op_type=None, refresh=None):
         assert index == "soc-buckets"
         assert if_seq_no == self.seq.get(id)
         self.docs[id] = document
@@ -198,6 +198,8 @@ def test_api_antrenarea_cere_token_de_administrator(es, demotions):
 def test_parola_hash_si_tokenuri():
     e = label_ui.hash_password("o-parola-lunga")
     assert label_ui.check_password("o-parola-lunga", e) and not label_ui.check_password("alta", e)
-    assert label_ui.parse_users(f"ana:{e},RAU:{e},x") == {"ana": e}
+    assert label_ui.parse_users(f"ana:{e}, dan:{e},") == {"ana": e, "dan": e}
+    with pytest.raises(label_ui.ConfigError):          # inchis la greseala (inainte: intrarile rele erau sarite)
+        label_ui.parse_users(f"ana:{e},RAU:{e},x")
     h = hashlib.sha256(b"t").hexdigest()
     assert label_ui.parse_tokens(f"robot:{h},rau:123") == {h: "robot"}
