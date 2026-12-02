@@ -19,6 +19,7 @@ from typing import Callable
 
 from elasticlab.contracts.learning import BucketKey, CascadeDecision, Consensus, Vote
 from elasticlab.core.buckets import consensus
+from elasticlab.core.feedback_stats import effective_consensus
 
 VERDICTS_IDX = "verdicts-history"
 AUDIT_IDX = "soc-audit"
@@ -160,8 +161,35 @@ def add_bucket_vote(es, bucket_id: str, vote: dict) -> dict | None:
         votes = [x for x in (cur.get("votes") or [])][-MAX_VOTES + 1:] + [vote]
         c, a, b = consensus([Vote(user=x["user"], label=x["label"], at=datetime.fromisoformat(x["at"]),
                                   notes=x.get("notes") or "") for x in votes])
-        cur.update(votes=votes, consensus=c.value, votes_attack=a, votes_benign=b,
-                   labeled_at=v.at.isoformat())
+        # Faza 27: decizia asteptata (pusa de un administrator) ramane decizia finala; votul
+        # majoritar se pastreaza separat, ca sa se vada cand oamenii nu sunt de acord cu ea.
+        final = effective_consensus(c.value, (cur.get("override") or {}).get("label"))
+        cur.update(votes=votes, consensus=final, consensus_votes=c.value, votes_attack=a,
+                   votes_benign=b, labeled_at=v.at.isoformat())
+        return cur
+
+    return _rmw(es, bucket_id, change)
+
+
+def set_bucket_override(es, bucket_id: str, override: dict | None, *, at: datetime) -> dict | None:
+    """Decizia asteptata pe grup (faza 27; "overwrite" in Arcanna): dictionarul construit de
+    labeling.build_bucket_override, la actiunea unui administrator autentificat, sau None = se
+    scoate si decizia finala revine la votul majoritar. Voturile nu se ating; istoricul ramane."""
+    def change(cur: dict | None) -> dict | None:
+        if cur is None:
+            return None
+        c, _a, _b = consensus([Vote(user=x["user"], label=x["label"], at=datetime.fromisoformat(x["at"]),
+                                    notes=x.get("notes") or "") for x in (cur.get("votes") or [])])
+        hist = list(cur.get("override_history") or [])
+        if cur.get("override"):
+            hist.append({**cur["override"], "replaced_at": at.isoformat()})
+        cur["override_history"] = hist[-MAX_VOTES:]
+        if override is None:
+            cur.pop("override", None)
+        else:
+            cur["override"] = override
+        cur.update(consensus=effective_consensus(c.value, (override or {}).get("label")),
+                   consensus_votes=c.value, labeled_at=at.isoformat())
         return cur
 
     return _rmw(es, bucket_id, change)

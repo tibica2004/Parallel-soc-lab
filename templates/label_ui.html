@@ -38,6 +38,13 @@
            background:var(--card); color:var(--fg); cursor:pointer; }
   button.atk { border-color:var(--atk); color:var(--atk); } button.ben { border-color:var(--ben); color:var(--ben); }
   input[type=password] { font:inherit; padding:8px; width:100%; max-width:320px; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; }
+  .kpi { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .kpi b { display:block; font-size:22px; font-variant-numeric:tabular-nums; } .kpi span { color:var(--mut); font-size:13px; }
+  .num { text-align:right; font-variant-numeric:tabular-nums; }
+  .st-new { color:var(--mut); } .st-in_kb { color:var(--ben); border-color:var(--ben); }
+  .st-analyzed { color:var(--acc); border-color:var(--acc); } .st-analyzed_with_updates { color:var(--atk); border-color:var(--atk); }
+  .inline { display:inline; } .ok { color:var(--ben); font-weight:600; }
 </style>
 </head>
 <body><main>
@@ -55,8 +62,9 @@
 
 {% else %}
   <header>
-    <h1><a href="/">SOC · etichetare</a> <span class="mut">·</span> <a href="/buckets">grupuri</a>
-      <span class="mut">·</span> <a href="/cases">cazuri</a>{% if user %} <span class="mut">· {{ user }}</span>{% endif %}</h1>
+    <h1><a href="/">SOC · etichetare</a> <span class="mut">·</span> <a href="/pipelines">pipeline-uri</a>
+      <span class="mut">·</span> <a href="/buckets">feedback</a>
+      <span class="mut">·</span> <a href="/cases">cazuri</a>{% if user %} <span class="mut">· {{ user }}{% if is_admin %} (administrator){% endif %}</span>{% endif %}</h1>
     <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}">
       <button type="submit">Iesire</button></form>
   </header>
@@ -68,12 +76,19 @@
     {#- Faza 24: coada de etichetare pe grupuri, ordonata de cod (incertitudine x volum).
         Verdictul sistemului NU apare aici: se vede doar dupa votul tau, in pagina grupului. -#}
     {% if error %}<p class="err">{{ error }}</p>{% endif %}
-    <p class="mut">Grupuri fara consens, in ordinea data de cod (cele mai incerte si mai frecvente primele).
+    {% set labels_ro = {"new": "nou", "analyzed": "analizat", "in_kb": "in baza de cunostinte", "analyzed_with_updates": "analizat, cu schimbari"} %}
+    <p class="filters">
+      {% for v, n in [("queue","de etichetat"),("decided","cu decizie"),("all","toate")] %}
+        <a class="{{ 'on' if view_name == v else '' }}" href="/buckets?view={{ v }}{% if pipeline %}&pipeline={{ pipeline }}{% endif %}">{{ n }}</a>{% endfor %}
+      {% if pipeline %}<span class="mut">| pipeline {{ pipeline }} · <a href="/buckets?view={{ view_name }}">toate pipeline-urile</a></span>{% endif %}
+    </p>
+    <p class="mut">{% if view_name == "queue" %}Grupuri fara decizie finala, in ordinea data de cod (cele mai incerte si mai frecvente primele).
+      {% else %}Cele mai recente primele. Decizia sistemului apare doar pe grupurile pe care ai votat deja.{% endif %}
       Eticheta ta se aplica GRUPULUI, nu alertelor din el; mai multi oameni = vot majoritar, egalitatea nu intra la antrenare.</p>
     <form method="post" action="/buckets/label">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <div class="wrap"><table class="tbl">
-        <tr><th></th><th>Grup</th><th>Pipeline</th><th>Puncte de decizie</th><th>Alerte</th><th>Prima / ultima (UTC)</th><th>Voturi</th></tr>
+        <tr><th></th><th>Grup</th><th>Pipeline</th><th>Puncte de decizie</th><th>Alerte</th><th>Prima / ultima (UTC)</th><th>Voturi</th><th>Stare</th><th>Decizie finala</th><th>Sistem</th></tr>
         {% for r in rows %}
         <tr>
           <td><input type="checkbox" name="bucket_ids" value="{{ r.bucket_id }}" aria-label="selecteaza {{ r.bucket_id }}"></td>
@@ -82,7 +97,12 @@
           <td>{% for k, v in (r["values"] or {}).items() %}<span class="pill">{{ k }}={{ v }}</span> {% endfor %}</td>
           <td>{{ r.count }}</td>
           <td>{{ (r.first_seen or "")[:16] }}<br>{{ (r.last_seen or "")[:16] }}</td>
-          <td>{{ (r.votes or []) | length }}{% if r.consensus == "tie" %} <span class="pill">egalitate</span>{% endif %}</td>
+          <td>{{ (r.votes or []) | length }}{% if r.consensus == "tie" %} <span class="pill">egalitate</span>{% endif %}
+              {% if r._ags is not none and (r.votes or []) | length > 1 %}<br><span class="mut">acord {{ "%.0f"|format(r._ags * 100) }}%</span>{% endif %}</td>
+          <td><span class="pill st-{{ r._state }}">{{ labels_ro.get(r._state, r._state) }}</span></td>
+          <td>{% if r.consensus in ("attack", "benign") %}<span class="{{ r.consensus }}">{{ r.consensus }}</span>{% if r.override %} <span class="pill">asteptata</span>{% endif %}{% else %}<span class="mut">—</span>{% endif %}</td>
+          <td>{% if r._voted and r.system and r.system.decision %}<span class="{{ r.system.decision }}">{{ r.system.decision }}</span> / {{ r.system.confidence }}{% if r.system.outlier %} <span class="pill">outlier</span>{% endif %}
+              {% elif r._voted %}<span class="mut">nedecis</span>{% else %}<span class="mut">ascuns</span>{% endif %}</td>
         </tr>
         {% endfor %}
       </table></div>
@@ -101,6 +121,8 @@
       {% for k, v in (b["values"] or {}).items() %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}
       <dt>Alerte</dt><dd>{{ b.count }}</dd>
       <dt>Prima / ultima aparitie</dt><dd>{{ b.first_seen }} · {{ b.last_seen }}</dd>
+      <dt>Stare</dt><dd><span class="pill st-{{ state }}">{{ {"new": "nou", "analyzed": "analizat", "in_kb": "in baza de cunostinte", "analyzed_with_updates": "analizat, cu schimbari"}.get(state, state) }}</span>
+        <a class="mut" href="/p/{{ b.pipeline }}">ansamblul pipeline-ului</a></dd>
     </dl></div>
 
     <h2>Rezumatul investigatiei (Tier 2)</h2>
@@ -138,16 +160,181 @@
     {% if voted %}
     <h2>Ce a decis sistemul</h2>
     <div class="card">
-      <p>Consens: <b class="{{ b.consensus }}">{{ b.consensus }}</b> ({{ b.votes_attack }} attack / {{ b.votes_benign }} benign)
+      <p>Decizia finala: <b class="{{ b.consensus }}">{{ b.consensus }}</b> ({{ b.votes_attack }} attack / {{ b.votes_benign }} benign{% if ags is not none %}, acord intre analisti {{ "%.0f"|format(ags * 100) }}%{% endif %})
+        {% if b.override %}· <span class="pill">decizie asteptata</span> pusa de {{ b.override.user }} la {{ (b.override.at or "")[:16] }}{% if b.consensus_votes and b.consensus_votes != b.consensus %} (votul majoritar: {{ b.consensus_votes }}){% endif %}{% endif %}
         · inchis de cascada de {{ b.cascade_closed or 0 }} ori · esantion de control: {{ b.control_samples or 0 }}</p>
       {% if system %}<dl>
         <dt>Pasul cascadei</dt><dd>{{ system.step }} (mod {{ system.mode }}){% if system.applied %} · a inchis{% elif system.would_close %} · ar fi inchis{% endif %}</dd>
         <dt>Model</dt><dd>{{ system.decision or "—" }} / {{ system.confidence if system.confidence is not none else "—" }}
           {% if system.outlier %}<span class="pill">outlier</span>{% endif %} <span class="mut">{{ (system.model_hash or "")[:12] }} {{ system.model_state or "" }}</span></dd>
       </dl>{% endif %}
-      {% if votes %}<p class="mut">Voturi:</p><ul>{% for v in votes %}<li>{{ v.user }}: <span class="{{ v.label }}">{{ v.label }}</span> · {{ (v.at or "")[:16] }}{% if v.notes %} · <span class="untrusted">{{ v.notes }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
+      {% if votes %}<p class="mut">Istoricul feedback-ului:</p><ul>{% for v in votes %}<li>{{ v.user }}: <span class="{{ v.label }}">{{ v.label }}</span> · {{ (v.at or "")[:16] }}{% if v.notes %} · <span class="untrusted">{{ v.notes }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
+      {% if b.override and b.override.notes %}<p class="mut">Nota deciziei asteptate: <span class="untrusted">{{ b.override.notes }}</span></p>{% endif %}
+    </div>
+
+    <h2>Explicatia deciziei</h2>
+    <div class="card">
+      {% if explain %}
+        <p class="mut">Modelul curent ({{ (model.model_hash or "")[:12] }}, {{ model.state.value }}) pe valorile acestui grup:
+          <b class="{{ explain.decision.value }}">{{ explain.decision.value }}</b> / {{ explain.confidence }}
+          {% if explain.outlier %}<span class="pill">outlier</span>{% endif %}
+          {% if explain.unseen_values %} · {{ explain.unseen_values }} valori nevazute la antrenare{% endif %}</p>
+        <div class="wrap"><table class="tbl">
+          <tr><th>Punct de decizie</th><th>Valoare</th><th class="num">Greutate</th><th>Impinge spre</th></tr>
+          {% for c in explain.contributions %}
+          <tr><td>{{ c.decision_point }}</td><td>{{ c.value }}</td><td class="num">{{ "%+.2f"|format(c.weight) }}</td>
+              <td>{% if c.weight > 0.05 %}<span class="attack">attack</span>{% elif c.weight < -0.05 %}<span class="benign">benign</span>{% else %}<span class="mut">neutru</span>{% endif %}</td></tr>
+          {% endfor %}
+        </table></div>
+        <p class="mut">Cele mai apropiate grupuri din baza de cunostinte:</p>
+        <ul>{% for n in explain.neighbors %}<li><a href="/b/{{ n.bucket_id }}">{{ n.bucket_id[:9] }}</a> ·
+          <span class="{{ n.label }}">{{ n.label }}</span> · {{ n.distance }} puncte de decizie diferite</li>{% else %}<li class="mut">niciunul</li>{% endfor %}</ul>
+      {% else %}<p class="mut">Pipeline-ul nu are inca un model (activ sau in umbra) pe aceasta versiune a punctelor de decizie.</p>{% endif %}
+    </div>
+
+    {% if is_admin %}
+    <h2>Decizia asteptata (administrator)</h2>
+    <div class="card">
+      <p class="mut">Fixeaza decizia finala a grupului peste votul majoritar; ea intra la antrenare. Voturile raman neatinse.</p>
+      <form class="lab" method="post" action="/b/{{ b.bucket_id }}/override">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label>Nota (optional, max 500)<br><textarea name="notes" maxlength="500"></textarea></label>
+        <div class="btns">
+          <button class="atk" type="submit" name="label" value="attack">Decizia asteptata: atac</button>
+          <button class="ben" type="submit" name="label" value="benign">Decizia asteptata: benign</button>
+          {% if b.override %}<button type="submit" name="label" value="clear">Scoate decizia asteptata</button>{% endif %}
+        </div>
+      </form>
     </div>
     {% endif %}
+    {% endif %}
+
+  {% elif view == "pipelines" %}
+    {#- Faza 27: lista pipeline-urilor ("AI Pipelines" in Arcanna). Doar cifre agregate. -#}
+    {% if error %}<p class="err">{{ error }}</p>{% endif %}
+    <p class="mut">Un pipeline = o familie de alerte cu punctele ei de decizie si modelul ei (config/pipelines.yml, in git).</p>
+    <div class="wrap"><table class="tbl">
+      <tr><th>Pipeline</th><th>Stare model</th><th class="num">Grupuri</th><th class="num">Alerte</th><th class="num">Cu decizie</th>
+          <th class="num">Attack / benign</th><th class="num">In baza de cunostinte</th><th class="num">Acuratete</th><th class="num">Timp economisit</th></tr>
+      {% for o in rows %}
+      <tr>
+        <td><a href="/p/{{ o.p.id }}">{{ o.p.id }}</a><br><span class="mut">{{ o.p.description }}</span></td>
+        <td><span class="pill">{{ o.status }}</span>{% if o.mode %} <span class="mut">cascada {{ o.mode }}</span>{% endif %}</td>
+        <td class="num">{{ o.cov.buckets }}</td><td class="num">{{ o.cov.alerts }}</td>
+        <td class="num">{{ o.cov.decided }}{% if o.cov.coverage is not none %} <span class="mut">({{ "%.0f"|format(o.cov.coverage * 100) }}%)</span>{% endif %}</td>
+        <td class="num"><span class="attack">{{ o.cov.labels.attack }}</span> / <span class="benign">{{ o.cov.labels.benign }}</span></td>
+        <td class="num">{{ o.kb_size }}</td>
+        <td class="num">{% if o.accuracy is not none %}{{ "%.0f"|format(o.accuracy * 100) }}%{% else %}<span class="mut">—</span>{% endif %}</td>
+        <td class="num">{{ o.time_saved }} min</td>
+      </tr>
+      {% else %}<tr><td colspan="9" class="mut">Niciun pipeline configurat.</td></tr>
+      {% endfor %}
+    </table></div>
+
+  {% elif view == "pipeline" %}
+    {#- Faza 27: ansamblul unui pipeline ("Overview" + "Team statistics" in Arcanna). -#}
+    {% set st_ro = {"new": "noi", "analyzed": "analizate", "in_kb": "in baza de cunostinte", "analyzed_with_updates": "analizate, cu schimbari"} %}
+    <p><a href="/pipelines">← pipeline-uri</a> · <a href="/buckets?pipeline={{ o.p.id }}">feedback pe acest pipeline</a></p>
+    <h2>{{ o.p.id }} <span class="pill">{{ o.status }}</span>{% if o.mode %} <span class="pill">cascada {{ o.mode }}</span>{% endif %}</h2>
+    {% if msg == "antrenat" %}<p class="ok">Antrenarea a rulat. Controlorul decide singur daca modelul nou trece in umbra.</p>
+    {% elif msg == "revenit" %}<p class="ok">Revenirea s-a facut. Controlorul retrogradeaza modelul la urmatoarea rulare daca un declansator se aplica.</p>
+    {% elif msg == "esuat" %}<p class="err">Operatia a esuat (model necunoscut, niciodata activ, hash nepotrivit sau antrenare cazuta). Nimic nu s-a schimbat.</p>{% endif %}
+    {% if o.error %}<p class="err">{{ o.error }}</p>{% endif %}
+    <p class="mut">{{ o.p.description }}</p>
+
+    <div class="kpis">
+      <div class="kpi"><b>{{ o.time_saved }} min</b><span>timp economisit ({{ o.cov.cascade_closed }} cazuri inchise × {{ "%g"|format(o.minutes_per_case) }} min)</span></div>
+      <div class="kpi"><b>{% if o.accuracy is not none %}{{ "%.0f"|format(o.accuracy * 100) }}%{% else %}—{% endif %}</b><span>acuratete pe cazurile cu eticheta umana</span></div>
+      <div class="kpi"><b>{{ o.cc.confirmed }} / {{ o.cc.changed }}</b><span>decizii confirmate / schimbate de om</span></div>
+      <div class="kpi"><b>{{ o.cov.decided }} / {{ o.cov.buckets }}</b><span>grupuri cu decizie finala{% if o.cov.coverage is not none %} ({{ "%.0f"|format(o.cov.coverage * 100) }}%){% endif %}</span></div>
+      <div class="kpi"><b>{{ o.kb_size }}</b><span>grupuri in baza de cunostinte a modelului curent</span></div>
+      <div class="kpi"><b>{{ o.cov.outliers }} · {{ o.cov.low_confidence }}</b><span>grupuri outlier · cu incredere sub 60</span></div>
+    </div>
+
+    <h2>Performanta</h2>
+    <div class="card">
+      {% if o.matrix %}
+        <p class="mut">Ultimul calcul al buclei de invatare: {{ (o.metrics["@timestamp"] or "")[:16] }} UTC · {{ o.metrics.cases }} cazuri in 30 de zile.
+          Adevarul vine doar din etichete umane; "inchis" = cascada a inchis sau ar fi inchis cazul.</p>
+        <div class="wrap"><table class="tbl">
+          <tr><th></th><th class="num">sistem: escaladat</th><th class="num">sistem: inchis</th></tr>
+          <tr><th>om: attack</th><td class="num">{{ o.matrix.tp }}</td><td class="num attack">{{ o.matrix.fn }}</td></tr>
+          <tr><th>om: benign</th><td class="num">{{ o.matrix.fp }}</td><td class="num">{{ o.matrix.tn }}</td></tr>
+        </table></div>
+        <div class="wrap"><table class="tbl">
+          <tr><th>Clasa</th><th class="num">Precizie</th><th class="num">Recall</th><th class="num">F1</th><th class="num">Cazuri</th></tr>
+          {% for k in ["attack", "benign"] %}{% set c = o.per_class[k] or {} %}
+          <tr><td class="{{ k }}">{{ k }}</td><td class="num">{{ c.precision if c.precision is not none else "—" }}</td>
+              <td class="num">{{ c.recall if c.recall is not none else "—" }}</td><td class="num">{{ c.f1 if c.f1 is not none else "—" }}</td>
+              <td class="num">{{ c.support if c.support is not none else "—" }}</td></tr>{% endfor %}
+        </table></div>
+        {% if o.steps %}<p class="mut">Pasul cascadei care a decis: {% for k, v in o.steps.items() %}<span class="pill">{{ k }} {{ v }}</span> {% endfor %}</p>{% endif %}
+      {% else %}<p class="mut">Bucla de invatare nu a scris inca cifre pentru acest pipeline (soc-metrics, type=cascade_metrics), sau interfata nu le poate citi.</p>{% endif %}
+    </div>
+
+    <h2>Modele</h2>
+    <div class="card">
+      {% if o.blockers is not none %}
+        {% if o.blockers %}<p class="mut">Ce mai lipseste pentru activare (decide controlorul, nu omul):</p>
+          <ul>{% for b in o.blockers %}<li>{{ b }}</li>{% endfor %}</ul>
+        {% else %}<p class="ok">Toate conditiile de activare sunt indeplinite.</p>{% endif %}
+      {% endif %}
+      {% if o.retrain_blockers %}<p class="mut">Inainte de o reantrenare:</p><ul>{% for b in o.retrain_blockers %}<li>{{ b }}</li>{% endfor %}</ul>{% endif %}
+      <div class="wrap"><table class="tbl">
+        <tr><th>Model</th><th>Antrenat (UTC)</th><th>Stare</th><th class="num">Etichete a / b</th><th class="num">Antrenare / validare</th>
+            <th class="num">Precizia inchiderilor</th><th class="num">Atacuri inchise</th><th class="num">F1</th>{% if is_admin %}<th>Revenire</th>{% endif %}</tr>
+        {% for r in o.models %}
+        <tr>
+          <td>{{ r.model_hash[:12] }}</td><td>{{ r.trained_at.isoformat()[:16] }}</td>
+          <td><span class="pill">{{ r.state.value }}</span> <span class="mut">din {{ r.state_since.isoformat()[:16] }}</span></td>
+          <td class="num">{{ r.labels_attack }} / {{ r.labels_benign }}</td><td class="num">{{ r.n_train }} / {{ r.n_validation }}</td>
+          <td class="num">{{ r.validation.closure_precision() if r.validation.closure_precision() is not none else "—" }}</td>
+          <td class="num {{ 'attack' if r.validation.closed_attacks else '' }}">{{ r.validation.closed_attacks }}</td>
+          <td class="num">{{ r.validation.f1 if r.validation.f1 is not none else "—" }}</td>
+          {% if is_admin %}<td>{% if r.ever_active and r.state.value != "active" %}
+            <form class="inline" method="post" action="/p/{{ o.p.id }}/rollback"><input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="model_hash" value="{{ r.model_hash }}"><button type="submit">Revino la acesta</button></form>
+            {% else %}<span class="mut">—</span>{% endif %}</td>{% endif %}
+        </tr>
+        {% else %}<tr><td colspan="9" class="mut">Niciun model antrenat (trebuie cel putin 10 grupuri etichetate, din ambele clase).</td></tr>
+        {% endfor %}
+      </table></div>
+      {% if is_admin %}
+      <form method="post" action="/p/{{ o.p.id }}/train"><input type="hidden" name="csrf" value="{{ csrf }}">
+        <p><button type="submit">Antreneaza acum</button> <span class="mut">aceeasi rulare ca cea orara: candidat din etichetele umane, apoi controlorul</span></p></form>
+      {% endif %}
+      {% if o.transitions %}<p class="mut">Ultimele tranzitii:</p>
+        <ul>{% for t in o.transitions %}<li>{{ (t.at or "")[:16] }} · {{ (t.model_hash or "")[:12] }} · {{ t.from_state }} → {{ t.to_state }} · {{ t.actor }} · {{ t.reason }}</li>{% endfor %}</ul>{% endif %}
+    </div>
+
+    <h2>Grupuri si feedback</h2>
+    <div class="card">
+      <p>{% for k in ["new", "analyzed", "in_kb", "analyzed_with_updates"] %}<span class="pill st-{{ k }}">{{ st_ro[k] }} {{ o.cov.states[k] }}</span> {% endfor %}</p>
+      <dl>
+        <dt>Decizii finale</dt><dd><span class="attack">{{ o.cov.labels.attack }} attack</span> · <span class="benign">{{ o.cov.labels.benign }} benign</span> · {{ o.cov.labels.tie }} la egalitate · {{ o.cov.labels.none }} fara vot</dd>
+        <dt>Alerte acoperite</dt><dd>{{ o.cov.decided_alerts }} din {{ o.cov.alerts }}{% if o.cov.alert_coverage is not none %} ({{ "%.0f"|format(o.cov.alert_coverage * 100) }}%){% endif %}</dd>
+        <dt>Decizii asteptate</dt><dd>{{ o.cov.overridden }} grupuri cu decizia fixata de un administrator</dd>
+        <dt>Om fata de sistem</dt><dd>{{ o.cc.confirmed }} confirmate · {{ o.cc.changed }} schimbate · {{ o.cc.undecided }} unde sistemul nu avea o decizie</dd>
+        <dt>Puncte de decizie (v{{ o.p.decision_points_version }})</dt><dd>{% for d in o.p.decision_points %}<span class="pill">{{ d }}</span> {% endfor %}</dd>
+        <dt>Reguli</dt><dd>{{ o.p.rules | join(" · ") }}</dd>
+      </dl>
+    </div>
+
+    <h2>Statisticile echipei</h2>
+    <div class="card">
+      <p class="mut">Acordul analistilor pe grupurile cu cel putin doi votanti ({{ o.agreement.n }}){% if o.agreement.mean is not none %}, medie {{ "%.0f"|format(o.agreement.mean * 100) }}%{% endif %}:
+        {% for k, v in o.agreement.bins.items() %}<span class="pill">{{ k }}: {{ v }}</span> {% endfor %}</p>
+      <div class="wrap"><table class="tbl">
+        <tr><th>Analist</th><th class="num">Grupuri votate</th><th class="num">Attack / benign</th><th class="num">Consecventa</th><th>Ultimul vot (UTC)</th></tr>
+        {% for a in o.analysts %}
+        <tr><td>{{ a.user }}</td><td class="num">{{ a.votes }}</td><td class="num">{{ a.attack }} / {{ a.benign }}</td>
+            <td class="num">{% if a.acs is not none %}{{ "%.0f"|format(a.acs * 100) }}% <span class="mut">({{ a.agree }}/{{ a.judged }})</span>{% else %}<span class="mut">—</span>{% endif %}</td>
+            <td>{{ a.last_vote[:16] }}</td></tr>
+        {% else %}<tr><td colspan="5" class="mut">Niciun vot inca.</td></tr>
+        {% endfor %}
+      </table></div>
+      <p class="mut">Consecventa = voturile omului care coincid cu decizia finala, pe grupurile decise de cel putin doi oameni sau printr-o decizie asteptata.</p>
+    </div>
 
   {% elif view == "list" %}
     <p class="mut">Etichetate: {{ labeled_count }}

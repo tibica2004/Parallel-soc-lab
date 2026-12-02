@@ -145,3 +145,10 @@ def build_bucket_vote(user: str, label: GroundTruth, notes: str, now: datetime) 
         raise ValueError("eticheta respinsa")
     return {"user": user, "label": label, "label_source": "human", "at": now.isoformat(),
             "notes": (notes or "")[:500]}
+
+
+def build_bucket_override(user: str, label: GroundTruth, notes: str, now: datetime) -> dict:
+    """Decizia asteptata pe grup (faza 27; "overwrite" in Arcanna): un ADMINISTRATOR autentificat
+    fixeaza decizia finala peste votul majoritar. Tot eticheta umana (L2/L3); o apeleaza doar
+    label_ui, dupa ce a verificat rolul."""
+    return {**build_bucket_vote(user, label, notes, now), "kind": "override"}

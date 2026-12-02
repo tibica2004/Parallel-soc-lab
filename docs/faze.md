@@ -209,3 +209,15 @@ Comutatorul T1_CASCADE=off|shadow|on (cod: off; scriptul de aplicare: shadow). O
 Stare 2026-11-27: cod si teste pe ramura (1692 teste pe es-node-1, 153 noi; import-linter 8/8; prompt_set
 neschimbat 23664c93b9cd). Portile (dev, validare, fast, injectie, regresie, determinism) IN ASTEPTARE:
 web-prod nu mai exista, setul de aur nu e exportat. Nimic aplicat pe hosturi.
+
+## Faza 27 — apropierea de Arcanna: interfata, statistici, API (`faza-27-apropiere-arcanna`)
+
+Pornita din `faza-24-decizie-invatata` (2026-12-02). Aduce in label_ui ce vede si face omul in
+Arcanna: lista si ansamblul pipeline-urilor (timp economisit, confirmat/schimbat, acuratete,
+matricea de confuzie, istoricul modelelor cu revenire, antrenare la cerere), starile grupurilor,
+acordul si consecventa analistilor, decizia asteptata pusa de un administrator, explicatia deciziei
+si API-ul cu caile Arcanna. Calea de verdict e neatinsa. Detalii, decizii si ce NU s-a adus:
+docs/pasi/pas-27.md.
+
+Stare 2026-12-02: cod si teste pe ramura (1708 teste local, 17 noi; import-linter 8/8; prompt_set
+neschimbat 23664c93b9cd). Nimic aplicat pe hosturi; depinde de aplicarea fazei 24.

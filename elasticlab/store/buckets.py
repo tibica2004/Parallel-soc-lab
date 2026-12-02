@@ -81,3 +81,22 @@ def queue(es, pipeline: str | None = None, size: int = 50) -> list[dict]:
 
 def user_voted(doc: dict, user: str) -> bool:
     return any(v.get("user") == user for v in (doc.get("votes") or []))
+
+
+VIEWS = ("queue", "decided", "all")
+LIST_FETCH = 2000
+
+
+def listing(es, pipeline: str | None = None, view: str = "all", size: int = LIST_FETCH) -> list[dict]:
+    """Faza 27: grupurile unui pipeline (sau toate), pentru pagina de feedback si pentru cifrele de
+    ansamblu. view: queue = fara decizie finala, decided = cu decizie, all. Cele mai recente primele."""
+    filt: list[dict] = []
+    if view == "queue":
+        filt.append({"terms": {"consensus": ["none", "tie"]}})
+    elif view == "decided":
+        filt.append({"terms": {"consensus": ["attack", "benign"]}})
+    if pipeline:
+        filt.append({"term": {"pipeline": pipeline}})
+    r = es.search(index=BUCKETS_IDX, size=size, query={"bool": {"filter": filt}},
+                  sort=[{"last_seen": "desc"}, {"bucket_id": "asc"}])
+    return [h["_source"] for h in r["hits"]["hits"]]
