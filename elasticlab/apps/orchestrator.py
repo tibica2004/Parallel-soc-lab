@@ -52,7 +52,7 @@ import signal
 import time
 import traceback
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 # Faza 26: cheia de deduplicare, gruparea, plafonul si cheile vazute stau in intake.grouping
 # (mutate, nu rescrise); raman importabile de aici sub aceleasi nume.
@@ -148,7 +148,6 @@ def fetch_alerts_between(since, until, limit: int) -> list[dict]:
 
 def fetch_new_alerts(minutes: int, limit: int) -> list[dict]:
     """Varianta manuala: ultimele N minute, fara pozitie."""
-    from datetime import datetime, timezone, timedelta
     now = datetime.now(timezone.utc)
     return fetch_alerts_between(now - timedelta(minutes=minutes), now, limit)
 
@@ -770,9 +769,25 @@ def _run_legacy(since, until, seen, stats: dict, args, cycle: int, stamp: str) -
     fast_ok = degraded.llm_healthy("fast") if alerts else True
     last_ts = process_alerts(alerts, seen, stats, model_ok=fast_ok, t2_limit=args.t2_limit)
     target = until           # fereastra golita (sau goala): avansam
-    if (left or len(fetched) >= max(args.fetch_limit, args.limit)) and last_ts:
+    full = len(fetched) >= max(args.fetch_limit, args.limit)
+    if (left or full) and last_ts:
         # fereastra nu s-a golit: continuam exact de la ultima alerta consumata
         target = _ts(last_ts) or since
+        if full and not left and target <= since:
+            # O pagina intreaga cu ACELASI @timestamp ca pozitia, consumata toata: interogarea
+            # `gte` ar reciti la nesfarsit aceeasi pagina si SOC-ul ar ramane pe loc (calea veche
+            # nu pagineaza). Se trece cu 1 ms mai departe; alertele cu acel @timestamp de dincolo
+            # de pagina raman necitite, deci omul e anuntat. SOC_PIPELINE=intake nu are limita asta.
+            target = since + timedelta(milliseconds=1)
+            _side_error("cursor_stall")
+            print(f"  [cursor] BLOCAJ evitat: {len(fetched)} alerte cu acelasi @timestamp "
+                  f"({since.isoformat()}); cursorul sare 1 ms", flush=True)
+            notify.notify_human(
+                "Orchestratorul: pagina plina de alerte cu acelasi @timestamp",
+                f"{len(fetched)} alerte la {since.isoformat()} (--fetch-limit). Cursorul a sarit 1 ms; "
+                "alertele de la acel moment aflate dincolo de pagina NU au fost judecate. "
+                "Verifica-le in Kibana; SOC_PIPELINE=intake pagineaza.",
+                severity="critical", dedup_key="cursor:stall", dedup_minutes=60, host="es-node-1")
     target = cursor_hold(target, stats, seen)
     _save_seen(seen)
     save_cursor(target)

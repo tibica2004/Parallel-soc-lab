@@ -283,6 +283,30 @@ def test_potopul_nescris_tine_cursorul(monkeypatch):
     assert orchestrator.cursor_hold(T0 + timedelta(minutes=5), stats, seen) == T0 + timedelta(seconds=4)
 
 
+def test_pagina_plina_cu_acelasi_timestamp_nu_blocheaza_cursorul(monkeypatch):
+    """Calea veche nu pagineaza: 500 de alerte (deja vazute) cu @timestamp == cursor s-ar reciti
+    la nesfarsit. Cursorul sare 1 ms si omul e anuntat."""
+    same = [{**_alert(0), "process": {"entity_id": "E"}} for _ in range(4)]
+    lp = Loop(monkeypatch, alerts=same)
+    monkeypatch.setattr(orchestrator, "load_seen", lambda: [(dedup_key_alert(same[0]), time.time())])
+    a = types.SimpleNamespace(loop=False, sweep=False, sweep_every=0, metrics_every=0, interval=120,
+                              limit=2, fetch_limit=4, t2_limit=0, hunt_limit=0)
+    assert orchestrator.run_positioned(a) == 0
+    assert lp.cursors == [T0 + timedelta(milliseconds=1)]
+    assert len(lp.pages) == 1 and lp.pages[0][2]["dedup_key"] == "cursor:stall"
+    assert lp.docs[0]["side_errors"] == {"cursor_stall": 1}
+
+
+def test_pagina_plina_cu_progres_continua_de_la_ultima_alerta(monkeypatch):
+    _fast(monkeypatch)
+    monkeypatch.setattr(orchestrator, "persist", lambda *a, **k: None)
+    lp = Loop(monkeypatch, alerts=[_alert(1), _alert(2), _alert(3)])
+    a = types.SimpleNamespace(loop=False, sweep=False, sweep_every=0, metrics_every=0, interval=120,
+                              limit=2, fetch_limit=3, t2_limit=0, hunt_limit=0)
+    assert orchestrator.run_positioned(a) == 0
+    assert lp.cursors == [T0 + timedelta(seconds=2)] and lp.pages == []   # plafon de 2 cazuri: a 3-a ramane
+
+
 def test_retry_dict_e_marginit(monkeypatch):
     monkeypatch.setattr(orchestrator, "_RECORD_RETRIES", type(orchestrator._RECORD_RETRIES)())
     monkeypatch.setattr(orchestrator, "_RECORD_RETRIES_MAX", 10)
@@ -671,3 +695,27 @@ def test_rabbit_cu_conexiune_injectata_nu_reconecteaza():
     bus = RabbitBus(connection=conn)
     with pytest.raises(ConnectionError):
         bus.publish("tier2.rezumat", msg)
+
+
+# ---------------------------------------------------------------------------------------------
+# Clientul LLM: timeout si reincercari marginite, pe fiecare rol
+# ---------------------------------------------------------------------------------------------
+
+
+def test_fiecare_rol_llm_are_timeout_si_reincercari_marginite(monkeypatch):
+    from elasticlab.core import llm
+    built = []
+    monkeypatch.setattr(llm, "ChatOpenAI", lambda **k: built.append(k) or object())
+    for role in llm.ROLES:
+        llm.get_llm(role)
+    assert len(built) == len(llm.ROLES)
+    for k in built:
+        assert 0 < k["timeout"] <= 300 and 0 <= k["max_retries"] <= 5 and 0 < k["max_tokens"] <= 4000
+
+
+def test_raspunsul_neparsabil_ridica_valueerror_scurt():
+    from elasticlab.core import llm
+    with pytest.raises(ValueError) as ei:
+        llm.parse_json_response("<think>x</think> nu e json " + "y" * 5000)
+    assert len(str(ei.value)) < 400
+    assert llm.parse_json_response('```json\n{"a": 1}\n```') == {"a": 1}
