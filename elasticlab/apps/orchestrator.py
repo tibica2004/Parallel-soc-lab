@@ -636,15 +636,24 @@ def _run_legacy(since, until, seen, stats: dict, args, cycle: int, stamp: str) -
     """Calea de azi (SOC_PIPELINE=legacy), neschimbata. Intoarce alertele consumate."""
     # Citim mai mult decat judecam: plafonul --limit e pe CAZURI NOI (judecate cu
     # model), nu pe alerte brute; duplicatele se dreneaza gratis (take_until_cap).
+    # `since`/`until` vin din state.py: load_cursor() = de unde incepe ciclul, window_end() = pana
+    # unde citeste. fetch_alerts_between aduce din Elasticsearch alertele ferestrei (cel mult limita).
     fetched = fetch_alerts_between(since, until, max(args.fetch_limit, args.limit))
+    # Alege din alertele citite cat incape in ciclul asta: se opreste la --limit (50) cazuri noi.
     alerts = take_until_cap(fetched, seen, args.limit)
-    left = len(fetched) - len(alerts)
+    left = len(fetched) - len(alerts)          # alertele ramase pentru ciclul urmator
     print(f"[{stamp}] ciclu {cycle}: {len(alerts)} alerte in "
           f"[{since.strftime('%H:%M:%S')}, {until.strftime('%H:%M:%S')}]"
           + (f" (+{left} ramase pentru ciclul urmator)" if left else ""), flush=True)
+    # True daca nu e nimic de judecat sau daca sonda LLM vede modelul rolului "fast" sanatos.
     fast_ok = degraded.llm_healthy("fast") if alerts else True
+    # Judeca alertele ciclului: le grupeaza in cazuri, trimite fiecare caz nou la Tier 1, decide
+    # escaladarea, scrie rezultatele si, cat permite bugetul, trimite la Tier 2.
     last_ts = process_alerts(alerts, seen, stats, model_ok=fast_ok, t2_limit=args.t2_limit)
+    # Cheile vazute (ultimele 24 h) se salveaza in Elasticsearch (soc-state) dupa fiecare ciclu.
     _save_seen(seen)
+    # De unde porneste ciclul urmator: daca a ramas ceva in coada, exact de la ultima alerta
+    # consumata; altfel trecem la fereastra urmatoare.
     if (left or len(fetched) >= max(args.fetch_limit, args.limit)) and last_ts:
         # fereastra nu s-a golit: continuam exact de la ultima alerta consumata
         save_cursor(datetime.fromisoformat(last_ts.replace("Z", "+00:00")))
@@ -693,7 +702,10 @@ def run_positioned(args) -> int:
     """Mod autonom. La fiecare ciclu: alertele de la pozitie pana la (acum - lag),
     apoi, la fiecare `sweep_every` cicluri, sweep-ul pe calea lenta. O eroare
     intr-un ciclu (Elasticsearch cazut, model indisponibil) nu opreste bucla."""
+    # Cheile alertelor deja procesate, de pe disc sau din indexul soc-state. BoundedSeen = structura
+    # de deduplicare cu dimensiune limitata.
     seen = BoundedSeen(entries=load_seen())
+    # flush=True trimite textul imediat in journalctl.
     print(f"[dedup] {len(seen)} chei incarcate din soc-state", flush=True)
     mode = pipeline()
     flood = FloodTracker()
@@ -703,13 +715,17 @@ def run_positioned(args) -> int:
     sdnotify.ready()
     tracing.take_llm_totals()        # porneste de la zero (verificarile de pornire pot fi apelat deja modelul)
     cycle = 0
-    while True:
+    while True:                      # bucla merge la nesfarsit; un ciclu nou la fiecare trecere
         cycle += 1
         started = datetime.now(timezone.utc)
-        stamp = started.strftime("%Y-%m-%d %H:%M:%S")
+        stamp = started.strftime("%Y-%m-%d %H:%M:%S")     # ora afisata in journalctl
+        # Ciclu nou: nicio alerta, contoare goale, sweep-ul nerulat inca, nicio eroare.
         alerts, stats, run_sweep, cycle_error = [], {}, False, None
         try:
+            # since = de unde incepe citirea in ciclul asta (load_cursor), until = pana unde
+            # (window_end); ambele din state.py.
             since, until = load_cursor(), window_end()
+            # Contoarele ciclului, de la 0: cazuri procesate, escaladate, fara model.
             stats = {"total": 0, "escalated": 0, "no_model": 0}
             if mode == "intake":
                 alerts = _run_intake(since, until, seen, stats, flood, args, cycle, stamp)
@@ -722,8 +738,13 @@ def run_positioned(args) -> int:
 
             if args.metrics_every > 0 and (cycle - 1) % args.metrics_every == 0:
                 _metrics_snapshot()
+            # Orchestratorul verifica daca soc-absence mai e in viata: soc-absence scrie un puls
+            # (integrity_check) in soc-metrics, orchestratorul il citeste; lipsa lui -> Discord.
             _integrity_watch(datetime.now(timezone.utc))
 
+            # Sweep-ul: cerut din linia de comanda (--sweep) sau, in bucla, la fiecare
+            # --sweep-every cicluri; ruleaza cautarile de raritate pe ultima ora, iar ce gaseste
+            # merge la investigator.
             run_sweep = (args.sweep if not args.loop
                          else args.sweep_every > 0 and (cycle - 1) % args.sweep_every == 0)
             if run_sweep:
@@ -736,6 +757,7 @@ def run_positioned(args) -> int:
             print(f"[{stamp}] EROARE in ciclul {cycle}: {e} — continui", flush=True)
 
         # Pasul 7: un document type=cycle per ciclu (dashboard + absence_check). Nu arunca.
+        # Dictionarul are numarul ciclului, cifrele lui si eroarea ciclului; se scrie in soc-metrics.
         doc = cycle_metrics.build_cycle_doc(
             cycle=cycle, cycle_id=f"{started:%Y%m%dT%H%M%S}-{cycle}", started=started,
             ended=datetime.now(timezone.utc), alerts_fetched=len(alerts), stats=stats,
@@ -752,6 +774,7 @@ def run_positioned(args) -> int:
         err = cycle_metrics.write(WRITER, doc)
         if err:
             print(f"  [metrici ciclu] nescrise: {err}", flush=True)
+        # Semn de viata spre systemd (watchdog); fara el 900 s, systemd reporneste serviciul.
         sdnotify.watchdog()
 
         if not args.loop:
@@ -886,19 +909,23 @@ def process_alerts(alerts: list[dict], seen: BoundedSeen, stats: dict | None = N
 
     Intoarce cel mai nou @timestamp din lot (pentru avansarea pozitiei).
     `stats`, daca e dat, numara alertele procesate, escaladate, fara model si Tier 2."""
-    hunt = hunt or HuntRunner()
-    t2_used = 0
+    hunt = hunt or HuntRunner()      # daca nu l-a primit de la apelant, il creeaza pe loc
+    t2_used = 0                      # cate cazuri au mers la Tier 2 in ciclul asta (de la 0)
     # Faza 24: cascada. Cu T1_CASCADE=off (implicit) `rt` ramane None si nimic de mai jos nu se schimba.
     rt = _cascade_runtime()
     prefetched = None
     _T2_CTX.update(hunt=hunt, stats=stats)
+    # Cel mai nou @timestamp din lot (ora la care a aparut alerta); lipsa -> "" -> None.
     last_ts = max((_g(a, "@timestamp") or "" for a in alerts), default="") or None
     # 10.2: restanta se masoara in CAZURI noi, nu in alerte brute (o rafala de la un IP pe o
     # regula e un singur caz; inainte, 100 de duplicate treceau tot SOC-ul pe modul fara model).
+    # Alertele cu aceeasi amprenta (cheia de dedup) formeaza un grup: modelul judeca un singur caz.
     groups = group_alerts(alerts)
+    # Cazurile noi = grupurile a caror cheie nu a mai fost vazuta.
     new_cases = sum(1 for k, _ in groups if k not in seen)
     if stats is not None:
         stats["alerts_in_cases"] = stats.get("alerts_in_cases", 0) + sum(len(m) - 1 for _, m in groups)
+    # Restanta: mai mult de BACKLOG_THRESHOLD (20) cazuri noi -> alertele critical merg direct la om.
     backlog = degraded.is_backlog(new_cases)
     if stats is not None:
         stats["backlog"] = stats.get("backlog", False) or backlog
@@ -916,18 +943,26 @@ def process_alerts(alerts: list[dict], seen: BoundedSeen, stats: dict | None = N
     if not model_ok:
         print("  MODEL CAZUT: alertele escaladeaza fara verdict de model", flush=True)
     fast = None
+    # Pentru fiecare caz nou:
+    #   drumul 1: restanta + alerta critica        -> la om, fara model
+    #   drumul 2: model cazut                      -> esec -> la om, fara model
+    #   drumul 3: Tier 1 judeca, codul decide      -> inchis la Tier 1 SAU escaladat
+    #   (faza 24, cascada in modul on, pe pipeline activ: inchidere benign inaintea drumului 3)
+    # apoi, pe orice drum: momeala sau senzor -> motiv adaugat la escaladare; totul se scrie
+    # (verdict, audit, urma, caz) si cazul e marcat ca vazut. Daca e escaladat si mai e buget,
+    # Tier 2 investigheaza (cazul ramane oricum si la om).
     for k, members in groups:
         sdnotify.watchdog()          # un lot lung (Tier 2) nu trebuie sa para blocaj
-        a = members[0]
+        a = members[0]               # primul membru al grupului reprezinta cazul
         rule = _g(a, "kibana.alert.rule.name")
         host = _g(a, "host.name")
         entity = f"{host} · {rule}" + (f" ({len(members)} alerte)" if len(members) > 1 else "")
-        if k in seen:
+        if k in seen:                # amprenta cazului e deja in lista celor vazute
             print(f"  [duplicat, sarit] {entity}")
             continue
-        t0 = datetime.now(timezone.utc)
-        failure = None
-        out = None
+        t0 = datetime.now(timezone.utc)  # ora de start: cat dureaza judecata cazului
+        failure = None               # tipul esecului, daca apare
+        out = None                   # rezultatul Tier 1
         cdec, cctx = (None, None)
         if rt is not None and not (backlog and degraded.is_severe(a)):
             # (alertele grave din restanta escaladeaza oricum fara model: fara fapte de calculat)
