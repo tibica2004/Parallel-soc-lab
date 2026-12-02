@@ -14,10 +14,12 @@ eval/labeling.py (singurul loc care le construieste), la actiunea unui om autent
 from __future__ import annotations
 
 import os
+import random
+import time
 from datetime import datetime
 from typing import Callable
 
-from elasticlab.contracts.learning import BucketKey, CascadeDecision, Consensus, Vote
+from elasticlab.contracts.learning import BucketKey, CascadeDecision, Consensus, Vote, as_utc
 from elasticlab.core.buckets import consensus
 from elasticlab.core.feedback_stats import effective_consensus
 
@@ -29,8 +31,12 @@ BUCKETS_IDX = "soc-buckets"
 LEARNING_AUDIT_IDX = "soc-learning-audit"
 
 MAX_EXAMPLES = 10
-MAX_VOTES = 50
-RMW_RETRIES = 4
+MAX_VOTES = 50                # istoricul de voturi pastrat pe grup (ultimul vot al fiecarui om ramane mereu)
+MAX_VOTERS = 200              # plasa: atatia oameni diferiti pe un grup nu exista; peste, votul e refuzat
+MAX_EXAMPLE_FIELDS = 8
+MAX_EXAMPLE_VALUE = 300
+RMW_RETRIES = 6
+RMW_BACKOFF_S = 0.05
 
 
 # ---------------- clientii ----------------
@@ -87,7 +93,11 @@ def _rmw(es, bucket_id: str, change: Callable[[dict | None], dict | None]) -> di
     """Citeste-modifica-scrie cu control de concurenta (orchestratorul numara, omul voteaza, in
     acelasi timp). `change(None)` = documentul nu exista; intoarce None = nu scrie nimic."""
     from elasticsearch import ConflictError, NotFoundError
-    for _ in range(RMW_RETRIES):
+    for attempt in range(RMW_RETRIES):
+        if attempt:
+            # Pauza scurta cu zgomot: orchestratorul si omul care se calca pe acelasi grup nu
+            # reincearca in acelasi ritm (altfel votul omului poate pierde toate incercarile).
+            time.sleep(RMW_BACKOFF_S * attempt * (0.5 + random.random()))
         try:
             got = es.get(index=BUCKETS_IDX, id=bucket_id)
             cur, seq = got["_source"], (got["_seq_no"], got["_primary_term"])
@@ -108,6 +118,48 @@ def _rmw(es, bucket_id: str, change: Callable[[dict | None], dict | None]) -> di
     raise RuntimeError(f"grupul {bucket_id}: prea multe conflicte de scriere")
 
 
+def _parse_ts(v) -> datetime | None:
+    """Un moment din document (ISO, cu Z sau cu decalaj, sau naiv = UTC) ca datetime UTC."""
+    try:
+        return as_utc(datetime.fromisoformat(str(v).replace("Z", "+00:00")))
+    except (TypeError, ValueError):
+        return None
+
+
+def _vote_obj(x: dict) -> Vote:
+    at = _parse_ts(x.get("at"))
+    if at is None:
+        raise ValueError("vot fara moment valid")
+    return Vote(user=x["user"], label=x["label"], at=at, notes=(x.get("notes") or "")[:500])
+
+
+def _valid_votes(raw) -> list[tuple[dict, Vote]]:
+    """Voturile din document care se pot citi. Un vot stricat (scris de alta versiune sau de mana)
+    nu blocheaza pentru totdeauna votul pe acel grup: e sarit, restul conteaza."""
+    out = []
+    for x in raw or []:
+        try:
+            out.append((x, _vote_obj(x)))
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def _compact_votes(pairs: list[tuple[dict, Vote]]) -> list[dict]:
+    """Limiteaza istoricul FARA sa piarda votul curent al cuiva: ultimul vot al fiecarui om ramane
+    mereu; din voturile inlocuite se pastreaza cele mai noi, cat incape in MAX_VOTES. (Taierea
+    simpla a celor mai vechi voturi ar scoate din consens un om care a votat demult o singura data.)"""
+    order = sorted(range(len(pairs)), key=lambda i: (pairs[i][1].at, pairs[i][1].user, i))
+    latest: dict[str, int] = {}
+    for i in order:
+        latest[pairs[i][1].user] = i
+    keep = set(latest.values())
+    room = max(0, MAX_VOTES - len(keep))
+    old = [i for i in order if i not in keep]
+    keep |= set(old[len(old) - room:] if room else [])
+    return [pairs[i][0] for i in order if i in keep]
+
+
 def _system_view(d: CascadeDecision, at: datetime) -> dict:
     p = d.prediction
     return {"step": d.step.value, "would_close": d.would_close, "applied": d.applied,
@@ -124,6 +176,7 @@ def observe_bucket(es, key: BucketKey, decision: CascadeDecision, *, at: datetim
     """Un caz nou a cazut in grup: contor, prima/ultima aparitie, exemple (doar referinte), ce a
     decis sistemul (ascuns in interfata pana la etichetare). NU atinge voturile: o alerta care cade
     intr-un grup etichetat nu primeste eticheta (L2)."""
+    at = as_utc(at)
     iso = at.isoformat()
 
     def change(cur: dict | None) -> dict:
@@ -133,10 +186,15 @@ def observe_bucket(es, key: BucketKey, decision: CascadeDecision, *, at: datetim
                       "votes_attack": 0, "votes_benign": 0, "cascade_closed": 0,
                       "control_samples": 0, "examples": []}
         doc["count"] = int(doc.get("count", 0)) + max(1, alert_count)
-        doc["last_seen"] = max(iso, doc.get("last_seen") or iso)
-        doc["first_seen"] = min(iso, doc.get("first_seen") or iso)
-        ex = [{**e, "chain_id": chain_id, "final_classification": final_classification, "at": iso}
-              for e in examples[:3]]
+        # Comparatie pe MOMENTE, nu pe siruri: "…Z", "…+00:00", "…+02:00" si fractiunile de secunda
+        # nu se ordoneaza corect ca text. Un moment necitibil in document e inlocuit cu cel de acum.
+        last, first = _parse_ts(doc.get("last_seen")), _parse_ts(doc.get("first_seen"))
+        doc["last_seen"] = max(at, last or at).isoformat()
+        doc["first_seen"] = min(at, first or at).isoformat()
+        ex = [{**{str(k)[:40]: (v if isinstance(v, (int, float, bool, type(None))) else str(v)[:MAX_EXAMPLE_VALUE])
+                  for k, v in list(e.items())[:MAX_EXAMPLE_FIELDS]},
+               "chain_id": chain_id, "final_classification": final_classification, "at": iso}
+              for e in examples[:3] if isinstance(e, dict)]
         doc["examples"] = (ex + list(doc.get("examples") or []))[:MAX_EXAMPLES]
         doc["system"] = _system_view(decision, at)
         if decision.applied:
@@ -152,20 +210,20 @@ def observe_bucket(es, key: BucketKey, decision: CascadeDecision, *, at: datetim
 def add_bucket_vote(es, bucket_id: str, vote: dict) -> dict | None:
     """Votul unui om (dictionarul din labeling.build_bucket_vote). Recalculeaza consensul din
     ultimul vot al fiecarui om. Grupul trebuie sa existe (se voteaza ce s-a vazut)."""
-    v = Vote(user=vote["user"], label=vote["label"], at=datetime.fromisoformat(vote["at"]),
-             notes=vote.get("notes") or "")
+    v = _vote_obj(vote)                    # votul nou trebuie sa fie valid; altfel eroarea urca
 
     def change(cur: dict | None) -> dict | None:
         if cur is None:
             return None
-        votes = [x for x in (cur.get("votes") or [])][-MAX_VOTES + 1:] + [vote]
-        c, a, b = consensus([Vote(user=x["user"], label=x["label"], at=datetime.fromisoformat(x["at"]),
-                                  notes=x.get("notes") or "") for x in votes])
+        pairs = _valid_votes(cur.get("votes")) + [(vote, v)]
+        if len({p[1].user for p in pairs}) > MAX_VOTERS:
+            raise ValueError("prea multi votanti pe un grup")
+        c, a, b = consensus([p[1] for p in pairs])
         # Faza 27: decizia asteptata (pusa de un administrator) ramane decizia finala; votul
         # majoritar se pastreaza separat, ca sa se vada cand oamenii nu sunt de acord cu ea.
         final = effective_consensus(c.value, (cur.get("override") or {}).get("label"))
-        cur.update(votes=votes, consensus=final, consensus_votes=c.value, votes_attack=a,
-                   votes_benign=b, labeled_at=v.at.isoformat())
+        cur.update(votes=_compact_votes(pairs), consensus=final, consensus_votes=c.value,
+                   votes_attack=a, votes_benign=b, labeled_at=v.at.isoformat())
         return cur
 
     return _rmw(es, bucket_id, change)
@@ -174,12 +232,22 @@ def add_bucket_vote(es, bucket_id: str, vote: dict) -> dict | None:
 def set_bucket_override(es, bucket_id: str, override: dict | None, *, at: datetime) -> dict | None:
     """Decizia asteptata pe grup (faza 27; "overwrite" in Arcanna): dictionarul construit de
     labeling.build_bucket_override, la actiunea unui administrator autentificat, sau None = se
-    scoate si decizia finala revine la votul majoritar. Voturile nu se ating; istoricul ramane."""
+    scoate si decizia finala revine la votul majoritar. Voturile nu se ating; istoricul ramane.
+
+    Ce inseamna pentru restul sistemului (campul `consensus` e decizia FINALA peste tot):
+      - antrenarea (store/buckets.labeled) si pasul 2 al cascadei citesc `consensus`, deci vad
+        decizia asteptata, nu votul majoritar (pastrat in `consensus_votes`);
+      - o decizie asteptata "attack" pe un grup inchis de cascada retrogradeaza modelul activ, la
+        fel ca un vot attack (tier3/learning.attack_on_closed), chiar daca nu exista niciun vot;
+      - un vot attack ramane declansator de retrogradare si sub o decizie asteptata "benign"."""
+    if override is not None:
+        _vote_obj(override)                # acelasi contract ca votul: om valid, attack|benign, moment
+    at = as_utc(at)
+
     def change(cur: dict | None) -> dict | None:
         if cur is None:
             return None
-        c, _a, _b = consensus([Vote(user=x["user"], label=x["label"], at=datetime.fromisoformat(x["at"]),
-                                    notes=x.get("notes") or "") for x in (cur.get("votes") or [])])
+        c, a, b = consensus([p[1] for p in _valid_votes(cur.get("votes"))])
         hist = list(cur.get("override_history") or [])
         if cur.get("override"):
             hist.append({**cur["override"], "replaced_at": at.isoformat()})
@@ -189,7 +257,8 @@ def set_bucket_override(es, bucket_id: str, override: dict | None, *, at: dateti
         else:
             cur["override"] = override
         cur.update(consensus=effective_consensus(c.value, (override or {}).get("label")),
-                   consensus_votes=c.value, labeled_at=at.isoformat())
+                   consensus_votes=c.value, votes_attack=a, votes_benign=b,
+                   labeled_at=at.isoformat())
         return cur
 
     return _rmw(es, bucket_id, change)

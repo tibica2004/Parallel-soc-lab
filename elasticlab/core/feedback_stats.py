@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from datetime import datetime, timezone
 
 LABELS = ("attack", "benign")
 DECIDED = ("attack", "benign")
@@ -25,10 +26,20 @@ BUCKET_STATES = ("new", "analyzed", "in_kb", "analyzed_with_updates")
 CONFIDENCE_HIGH = 60
 
 
+def _when(v) -> float:
+    """Momentul unui vot ca numar (UTC). Ordinea e pe MOMENT, nu pe text: sirurile ISO cu "Z",
+    "+00:00" sau alt decalaj nu se ordoneaza corect lexicografic. Necitibil = cel mai vechi."""
+    try:
+        d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return float("-inf")
+    return (d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d).timestamp()
+
+
 def _latest(votes: Iterable[Mapping] | None) -> dict[str, str]:
     """Ultimul vot al fiecarui om (aceeasi regula ca core.buckets.latest_votes, pe dictionare)."""
     out: dict[str, str] = {}
-    for v in sorted(votes or [], key=lambda x: (str(x.get("at") or ""), str(x.get("user") or ""))):
+    for v in sorted(votes or [], key=lambda x: (_when(x.get("at")), str(x.get("user") or ""))):
         if v.get("user") and v.get("label") in LABELS:
             out[str(v["user"])] = str(v["label"])
     return out
@@ -174,8 +185,8 @@ def analysts(docs: Iterable[Mapping]) -> list[dict]:
                 r["agree"] += int(label == cons)
         for v in d.get("votes") or []:
             u = str(v.get("user") or "")
-            if u in rows:
-                rows[u]["last_vote"] = max(rows[u]["last_vote"], str(v.get("at") or ""))
+            if u in rows and _when(v.get("at")) > _when(rows[u]["last_vote"] or None):
+                rows[u]["last_vote"] = str(v.get("at") or "")
     out = []
     for r in rows.values():
         r["acs"] = round(r["agree"] / r["judged"], 4) if r["judged"] else None

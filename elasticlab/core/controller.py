@@ -9,9 +9,23 @@ modelului fiecarui pipeline. Functie pura: ControllerInput -> lista de tranzitii
 
 Fiecare tranzitie are un motiv in clar; tier3 o aplica in registru, trimite notificarea, scrie
 documentul in soc-metrics si auditul.
+
+Portile nu au voie sa treaca "din intamplare" pe esantioane mici. O precizie de 1.00 masurata pe
+doua inchideri, "0 atacuri inchise" pe o validare fara niciun atac sau "0% contrazise" pe trei
+inchideri in umbra nu spun nimic, deci fiecare raport are si un numar minim de cazuri:
+
+  MIN_VALIDATION_CLOSURES   inchideri pe validare sub care precizia inchiderilor nu se considera masurata
+  MIN_VALIDATION_ATTACKS    atacuri in validare sub care "nu inchide atacuri" nu se considera masurat
+  MIN_SHADOW_CLOSURES       inchideri JUDECATE in umbra sub care rata de contrazise nu se considera masurata
+
+Sub minim, poarta BLOCHEAZA (lipsa masuratorii nu e dovada). Limita inferioara Wilson (95%) a
+preciziei apare in motivul blocajului, informativ: ca prag ar cere ~73 de inchideri corecte la rand
+pentru 0.95, adica sute de etichete; minimul de cazuri + pragul punctual + cele 7 zile de umbra +
+esantionul de control sunt compromisul ales.
 """
 from __future__ import annotations
 
+import math
 from datetime import timedelta
 
 from elasticlab.contracts.learning import (ControllerInput, ModelRecord, ModelState, Transition,
@@ -23,6 +37,18 @@ MIN_SHADOW_DAYS = 7
 MIN_SHADOW_DECISIONS = 100
 MAX_CONTRADICTED = 0.02
 MIN_LABEL_CHANGE = 5
+MIN_VALIDATION_CLOSURES = 5
+MIN_VALIDATION_ATTACKS = 5
+MIN_SHADOW_CLOSURES = 20
+
+
+def wilson_lower(ok: int, n: int, z: float = 1.96) -> float | None:
+    """Limita inferioara a intervalului Wilson pentru o proportie ok/n (implicit 95%)."""
+    if n <= 0:
+        return None
+    p = ok / n
+    d = 1 + z * z / n
+    return round((p + z * z / (2 * n) - z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / d, 4)
 
 
 def _t(inp: ControllerInput, rec: ModelRecord, to: ModelState, reason: str) -> Transition:
@@ -60,27 +86,51 @@ def not_worse(new: ValidationMetrics, old: ValidationMetrics | None) -> bool:
     return True
 
 
+def _validation_blockers(val: ValidationMetrics, what: str, *, minimums: bool) -> list[str]:
+    out = []
+    if val.closed_attacks:
+        out.append(f"pe {what} inchide {val.closed_attacks} atacuri")
+    cp = val.closure_precision()
+    if minimums and val.closures < MIN_VALIDATION_CLOSURES:
+        out.append(f"precizia inchiderilor pe {what} nu e masurata: {val.closures} inchideri "
+                   f"(minim {MIN_VALIDATION_CLOSURES})")
+    elif cp is not None and cp < MIN_CLOSURE_PRECISION:
+        out.append(f"precizia inchiderilor pe {what} {cp} < {MIN_CLOSURE_PRECISION} "
+                   f"(limita Wilson 95%: {wilson_lower(val.closures_correct, val.closures)})")
+    if minimums and val.n_attack < MIN_VALIDATION_ATTACKS:
+        out.append(f"doar {val.n_attack} atacuri in {what} (minim {MIN_VALIDATION_ATTACKS}): "
+                   f"\"nu inchide atacuri\" nu e masurat")
+    return out
+
+
 def activation_blockers(inp: ControllerInput) -> list[str]:
     """Conditiile umbra -> activ care NU sunt indeplinite (lista goala = se activeaza)."""
     sh = inp.shadow
     if sh is None:
         return ["niciun model in umbra"]
     out = []
+    if sh.state is not ModelState.SHADOW:
+        out.append(f"modelul nu e in umbra (stare {sh.state.value})")
+    if not inp.shadow_hash_ok:
+        out.append("artefactul modelului din umbra lipseste sau are alt hash decat in manifest")
     if inp.labels_attack < MIN_LABELS_PER_CLASS or inp.labels_benign < MIN_LABELS_PER_CLASS:
         out.append(f"etichete {inp.labels_attack} attack / {inp.labels_benign} benign "
                    f"(minim {MIN_LABELS_PER_CLASS} din fiecare)")
-    val = inp.shadow_validation_now or sh.validation
-    if val.closed_attacks:
-        out.append(f"pe validare inchide {val.closed_attacks} atacuri")
-    cp = val.closure_precision()
-    if cp is None or cp < MIN_CLOSURE_PRECISION:
-        out.append(f"precizia inchiderilor pe validare {cp} < {MIN_CLOSURE_PRECISION}")
+    # Doua masuratori, amandoua cu minimele de cazuri. Cea de la antrenare e pe grupuri pe care
+    # modelul sigur nu le-a vazut; cea de acum (aceleasi grupuri pe care e judecat si candidatul)
+    # e la zi cu etichetele, dar poate contine grupuri din antrenarea umbrei, deci singura nu ajunge.
+    out += _validation_blockers(sh.validation, "validarea de la antrenare", minimums=True)
+    if inp.shadow_validation_now is not None:
+        out += _validation_blockers(inp.shadow_validation_now, "validarea de acum", minimums=True)
     if inp.now - sh.state_since < timedelta(days=MIN_SHADOW_DAYS):
         out.append(f"in umbra de {(inp.now - sh.state_since).days} zile (minim {MIN_SHADOW_DAYS})")
     st = inp.shadow_stats
     if st.decisions < MIN_SHADOW_DECISIONS:
         out.append(f"{st.decisions} decizii in umbra (minim {MIN_SHADOW_DECISIONS})")
-    if st.closures and st.contradicted / st.closures > MAX_CONTRADICTED:
+    if st.closures < MIN_SHADOW_CLOSURES:
+        out.append(f"doar {st.closures} inchideri judecate in umbra (minim {MIN_SHADOW_CLOSURES}): "
+                   f"rata de contrazise nu e masurata")
+    elif st.contradicted / st.closures > MAX_CONTRADICTED:
         out.append(f"inchideri contrazise {st.contradicted}/{st.closures} > {MAX_CONTRADICTED:.0%}")
     if st.closures_on_attack_buckets:
         out.append(f"{st.closures_on_attack_buckets} inchideri pe grupuri etichetate attack")
@@ -102,7 +152,8 @@ def step(inp: ControllerInput) -> list[Transition]:
     # 2. Candidat -> umbra.
     c = inp.candidate
     known = {r.model_hash for r in (inp.shadow, inp.active) if r is not None}
-    if c is not None and c.model_hash not in known:
+    if c is not None and c.model_hash not in known and c.state in (ModelState.CANDIDATE,
+                                                                    ModelState.RETIRED):
         if inp.shadow is None:
             out.append(_t(inp, c, ModelState.SHADOW, "primul model in umbra pentru pipeline"))
             return out

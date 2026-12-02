@@ -15,6 +15,7 @@ intr-o multime fixa; nimic din el nu ajunge mai departe.
 from __future__ import annotations
 
 import ipaddress
+import posixpath
 from typing import Any, Callable
 
 from elasticlab.contracts.learning import NetworkZone, PipelineConfig
@@ -102,9 +103,24 @@ def proc_class(name: Any) -> str:
     return "other"
 
 
+def _norm_path(path: str) -> str | None:
+    """Calea normalizata, sau None cand nu e o cale absoluta curata. Clasificarea e pe prefix, iar
+    calea vine din telemetrie: "/usr/bin/../../tmp/x" nu are voie sa treaca drept system_bin."""
+    if len(path) > 4096 or "\x00" in path or not path.startswith("/"):
+        return None
+    n = posixpath.normpath(path)
+    if n.startswith("//"):
+        n = n[1:]
+    # normpath taie "/"-ul final; il pastram ca "/tmp/" sa ramana in /tmp/
+    return n + "/" if path.endswith("/") and n != "/" else n
+
+
 def exec_location(path: Any) -> str:
     if not isinstance(path, str) or not path:
         return "none"
+    path = _norm_path(path)
+    if path is None:
+        return "other"
     if path.startswith(TEMP_DIRS):
         return "temp"
     if path.startswith(WEBROOTS):
@@ -122,6 +138,9 @@ def file_location(ctx: dict, alert: dict) -> str:
         return "none"
     if ctx.get("webroot_executable_write"):
         return "webroot_exec"
+    path = _norm_path(path)
+    if path is None:
+        return "other"
     if path.startswith(WEBROOTS):
         return "webroot_other"
     if path.startswith(TEMP_DIRS):
@@ -134,10 +153,15 @@ def file_location(ctx: dict, alert: dict) -> str:
 
 
 def port_class(port: Any) -> str:
-    try:
-        p = int(_first(port))
-    except (TypeError, ValueError):
+    port = _first(port)
+    if isinstance(port, bool):
         return "none"
+    try:
+        p = int(port)
+    except (TypeError, ValueError, OverflowError):
+        return "none"
+    if not 0 < p <= 65535:
+        return "none"                       # nu e un port: nu il punem intr-o clasa reala
     if p in WEB_PORTS:
         return "web"
     if p == 22:
@@ -154,9 +178,13 @@ def ip_zone(ip: Any, zones: list[NetworkZone]) -> str:
     if not isinstance(ip, str) or not ip:
         return "none"
     try:
-        a = ipaddress.ip_address(ip.strip())
+        a = ipaddress.ip_address(ip.strip()[:64])
     except ValueError:
         return "invalid"
+    # ::ffff:a.b.c.d e aceeasi adresa IPv4: fara asta ar ocoli zonele din configurare.
+    mapped = getattr(a, "ipv4_mapped", None)
+    if mapped is not None:
+        a = mapped
     for z in zones:
         for c in z.cidrs:
             try:
@@ -176,6 +204,8 @@ def user_class(ctx: dict) -> str:
     user = ex.get("user")
     if not user:
         return "none"
+    if not isinstance(user, str):
+        return "other"
     if user in WEB_SVC_USERS:
         return "web_service"
     if ctx.get("ran_by_known_admin"):
@@ -202,6 +232,8 @@ class Env:
 
 def _rule(e: Env) -> str:
     name = e.ctx.get("rule_name") or _g(e.alert, "kibana.alert.rule.name")
+    if not isinstance(name, str):
+        return "other"
     try:
         return f"r{e.pipeline.rules.index(name)}"
     except ValueError:
@@ -248,9 +280,9 @@ def allowed_values(name: str, zones: list[NetworkZone]) -> tuple[str, ...]:
 
 def derive(ctx: dict, alert: dict, pipeline: PipelineConfig,
            zones: list[NetworkZone] | None = None) -> dict[str, str]:
-    """Valorile punctelor de decizie ale pipeline-ului. O functie care crapa da "error" doar
-    pentru ea? Nu: eroarea urca (cascada trece atunci la pasul urmator, L6), ca un grup sa nu se
-    formeze pe o valoare falsa."""
+    """Valorile punctelor de decizie ale pipeline-ului. O functie care crapa NU da o valoare de
+    umplutura: eroarea urca (cascada trece atunci la pasul 4, L6), ca un grup sa nu se formeze pe o
+    valoare falsa. La fel o valoare din afara multimii inchise, cand multimea nu are "other"."""
     zones = zones or []
     env = Env(ctx, alert, pipeline, zones)
     out: dict[str, str] = {}
@@ -260,5 +292,9 @@ def derive(ctx: dict, alert: dict, pipeline: PipelineConfig,
         _, fn = CATALOG[name]
         v = fn(env)
         allowed = allowed_values(name, zones)
-        out[name] = v if v in allowed else ("other" if "other" in allowed else allowed[-1])
+        if v not in allowed:
+            if "other" not in allowed:
+                raise ValueError(f"punctul de decizie {name} a dat o valoare din afara multimii")
+            v = "other"
+        out[name] = v
     return out

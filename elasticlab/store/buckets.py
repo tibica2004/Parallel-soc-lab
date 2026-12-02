@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from elasticlab.contracts.learning import BUCKET_ID_RE, Consensus, LabeledBucket
+from elasticlab.contracts.learning import BUCKET_ID_RE, Consensus, LabeledBucket, as_utc
 from elasticlab.core.buckets import label_priority
 from elasticlab.store.writer import BUCKETS_IDX
 
@@ -39,25 +39,52 @@ def consensus_of(doc: dict | None, dp_version: int | None = None) -> Consensus:
 
 
 def _ts(s) -> datetime:
-    return datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    return as_utc(datetime.fromisoformat(str(s).replace("Z", "+00:00")))
 
 
-def labeled(es, pipeline: str, dp_version: int, size: int = 5000) -> list[LabeledBucket]:
-    """Grupurile cu consens uman attack/benign (exemplele de antrenare, L3). Egalitatea si lipsa
-    votului nu intra."""
-    r = es.search(index=BUCKETS_IDX, size=size, query={"bool": {"filter": [
+LABELED_FETCH = 5000
+
+
+def total_hits(resp: dict, fetched: int) -> int:
+    """Numarul total de potriviri dintr-un raspuns de cautare (cu track_total_hits), sau cate s-au
+    primit cand raspunsul nu il da."""
+    t = (resp.get("hits") or {}).get("total")
+    if isinstance(t, dict):
+        t = t.get("value")
+    return int(t) if isinstance(t, int) and not isinstance(t, bool) else fetched
+
+
+def labeled_info(es, pipeline: str, dp_version: int, size: int = LABELED_FETCH
+                 ) -> tuple[list[LabeledBucket], dict]:
+    """Grupurile cu decizie finala umana attack/benign (exemplele de antrenare, L3) si ce s-a
+    pierdut pe drum: `total` potriviri, `fetched` citite, `truncated` (limita de citire atinsa:
+    antrenarea ar fi pe o parte din etichete), `skipped` (documente stricate, sarite).
+
+    `consensus` e decizia FINALA: decizia asteptata a unui administrator (faza 27) daca exista,
+    altfel votul majoritar. Egalitatea si lipsa votului nu intra."""
+    r = es.search(index=BUCKETS_IDX, size=size, track_total_hits=True, query={"bool": {"filter": [
         {"term": {"pipeline": pipeline}}, {"term": {"dp_version": dp_version}},
         {"terms": {"consensus": ["attack", "benign"]}}]}}, sort=[{"bucket_id": "asc"}])
-    out = []
-    for h in r["hits"]["hits"]:
+    hits = r["hits"]["hits"]
+    out, skipped = [], 0
+    for h in hits:
         d = h["_source"]
         try:
+            if d.get("pipeline") != pipeline or d.get("dp_version") != dp_version:
+                raise ValueError("grup din alt pipeline / alta versiune")
             out.append(LabeledBucket(bucket_id=d["bucket_id"], values=d["values"], label=d["consensus"],
                                      first_seen=_ts(d["first_seen"]), last_seen=_ts(d["last_seen"]),
                                      count=int(d.get("count") or 0)))
-        except Exception:  # noqa: BLE001 — un document stricat nu intra la antrenare
-            continue
-    return out
+        except Exception:  # noqa: BLE001 — un document stricat nu intra la antrenare (dar se numara)
+            skipped += 1
+    total = total_hits(r, len(hits))
+    return out, {"total": total, "fetched": len(hits), "skipped": skipped,
+                 "truncated": total > len(hits) or len(hits) >= size}
+
+
+def labeled(es, pipeline: str, dp_version: int, size: int = LABELED_FETCH) -> list[LabeledBucket]:
+    """Doar exemplele (vezi labeled_info)."""
+    return labeled_info(es, pipeline, dp_version, size)[0]
 
 
 def queue(es, pipeline: str | None = None, size: int = 50) -> list[dict]:

@@ -14,7 +14,7 @@ Vocabular:
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Literal
 
@@ -30,6 +30,20 @@ MODEL_HASH_RE = r"^[0-9a-f]{64}$"
 USER_RE = r"^[a-z][a-z0-9_.\-]{0,31}$"
 
 Label = Literal["attack", "benign"]
+
+
+def as_utc(v: datetime) -> datetime:
+    """Orice moment din contracte e CONSTIENT de fus si in UTC. Un datetime naiv (scris de un cod
+    vechi sau venit dintr-un document fara decalaj) e tratat ca UTC. Fara asta, o comparatie
+    naiv/constient ridica TypeError in mijlocul controlorului sau al votului, iar sirurile ISO cu
+    decalaje diferite nu se mai pot ordona."""
+    if not isinstance(v, datetime):
+        return v
+    return v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v.astimezone(timezone.utc)
+
+
+def _utc_fields(*names: str):
+    return field_validator(*names, mode="after")(lambda v: as_utc(v))
 
 
 class Consensus(str, Enum):
@@ -158,6 +172,8 @@ class Vote(BaseModel):
     at: datetime
     notes: str = Field(default="", max_length=500)
 
+    _utc = _utc_fields("at")
+
 
 class LabeledBucket(BaseModel):
     """Un exemplu de antrenare: un grup cu consens uman (niciodata verdictul sistemului, L3)."""
@@ -168,6 +184,8 @@ class LabeledBucket(BaseModel):
     first_seen: datetime
     last_seen: datetime
     count: int = Field(default=1, ge=0)
+
+    _utc = _utc_fields("first_seen", "last_seen")
 
 
 # ------------------------------------------------------------------------------------------------
@@ -239,6 +257,8 @@ class ModelRecord(BaseModel):
     state_since: datetime
     ever_active: bool = False
 
+    _utc = _utc_fields("trained_at", "state_since")
+
 
 class ShadowStats(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -246,6 +266,7 @@ class ShadowStats(BaseModel):
     closures: int = 0
     contradicted: int = 0             # inchideri pe care calea completa le-a gasit suspicious/malicious
     closures_on_attack_buckets: int = 0
+    unjudged: int = 0                 # inchideri efective (calea completa n-a rulat): nu se pot judeca
 
 
 class ActiveStats(BaseModel):
@@ -273,7 +294,10 @@ class ControllerInput(BaseModel):
     shadow_validation_now: ValidationMetrics | None = None   # modelul din umbra, pe validarea de acum
     regression_passed_for_shadow: bool = False
     labels_changed_since_shadow: int = 0
+    shadow_hash_ok: bool = True       # artefactul umbrei se incarca si are hash-ul din manifest
     thresholds: Thresholds = Thresholds()
+
+    _utc = _utc_fields("now")
 
 
 class Transition(BaseModel):
@@ -287,6 +311,8 @@ class Transition(BaseModel):
     reason: str = Field(max_length=300)
     at: datetime
     actor: Literal["controller", "human"] = "controller"
+
+    _utc = _utc_fields("at")
 
 
 # ------------------------------------------------------------------------------------------------

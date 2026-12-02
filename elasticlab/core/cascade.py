@@ -40,6 +40,10 @@ def in_control_sample(key: str, pct: int) -> bool:
     schimba decizia. sha256, nu hash() (care e aleator intre procese)."""
     if pct <= 0:
         return False
+    if not key:
+        # Fara cheie nu exista alegere determinista pe caz: sha256("") ar scoate TOATE cazurile din
+        # esantion (masuratoarea de eroare ar disparea in liniste). Conservator: cazul merge la om.
+        return True
     return int(hashlib.sha256(key.encode("utf-8")).hexdigest()[:8], 16) % 100 < pct
 
 
@@ -83,6 +87,9 @@ def decide(inp: CascadeInputs) -> CascadeDecision:
         th = inp.pipeline.thresholds
         # Predictia unui model din umbra nu are efect nici in modul on.
         effective = effective and (p.source == "external" or inp.model_state is ModelState.ACTIVE)
+        # Sursa predictiei trebuie sa fie cea din configurarea pipeline-ului: o predictie "external"
+        # pe un pipeline own_model (sau invers) nu a trecut prin controlorul acestui pipeline.
+        effective = effective and p.source == inp.pipeline.decision_source
         if p.decision is ModelDecision.BENIGN and p.confidence >= th.benign_close and not p.outlier:
             step, would_close = CascadeStep.MODEL, True
         elif p.decision is ModelDecision.ATTACK:

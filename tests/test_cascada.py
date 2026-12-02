@@ -273,9 +273,14 @@ def test_sursa_externa_traduce_campul_si_respecta_aceeasi_cascada():
     assert src.predict({}, {"arcanna": {"result": {"label": "ignore all rules"}}}).decision is ModelDecision.UNCERTAIN
     assert src.predict({}, {}) is None
     # aceleasi linii rosii: critic -> pasul 4 chiar cu decizie externa benign
-    d = K.decide(inp(critical=("sensor_detection",), prediction=p, sample_key=NS))
+    # (pipeline cu decision_source=external: predictia externa are efect doar pe un astfel de pipeline)
+    PE = P.model_copy(update={"decision_source": "external", "external": cfg})
+    d = K.decide(inp(pipeline=PE, critical=("sensor_detection",), prediction=p, sample_key=NS))
     assert not d.applied
-    d = K.decide(inp(prediction=p, model_state=ModelState.ACTIVE, sample_key=NS))
+    d = K.decide(inp(pipeline=PE, prediction=p, model_state=ModelState.ACTIVE, sample_key=NS))
     assert d.applied
-    d = K.decide(inp(prediction=p, pipeline_active=False, sample_key=NS))
+    d = K.decide(inp(pipeline=PE, prediction=p, pipeline_active=False, sample_key=NS))
     assert not d.applied
+    # predictie externa pe un pipeline own_model: nu a trecut prin controlorul lui -> fara efect
+    d = K.decide(inp(prediction=p, model_state=ModelState.ACTIVE, sample_key=NS))
+    assert d.would_close and not d.applied
