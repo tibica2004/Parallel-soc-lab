@@ -167,15 +167,17 @@ Ce am gasit si cum il trateaza scripturile:
 | ~/lab: faza-22, 4 fisiere urmarite modificate local (orchestrator.py, cycle_metrics.py, deploy/soc-orchestrator.service, docs/pasi/pas-10-12.md) | `deploy/faza-24-checkout.sh`: copie in `~/lab-backups/faza24-<data>/` (patch, HEAD, soc.env, unitatile), `git stash push -m ...`, hash-ul stash-ului notat |
 | ramura fazei e deja checkout in worktree-ul `~/lab-faza24` (git refuza aceeasi ramura in doua worktree-uri) | `git checkout --detach <commit>` in ~/lab (fixeaza exact commitul revizuit) |
 | 3 fisiere `results/*` neurmarite in ~/lab, urmarite pe ramura (identice) | mutate in copia de siguranta; un fisier DIFERIT opreste scriptul |
-| `soc-metrics` si `verdicts-history` au mapping dinamic; `pipeline` (faza 26) se scrie la fiecare ciclu, si pe legacy | orchestratorul se opreste inainte de checkout; mapping-urile fazelor 24 si 26 se pun inainte de prima pornire pe codul nou |
-| `soc-buckets`, `soc-learning-audit` nu exista; ES_LEARNING_WRITER_API_KEY / KIBANA_ALERT_TAGS_API_KEY lipsesc din soc.env | create la pasii 2-3 cu contul elastic (ELASTIC_PASSWORD exista in ~/lab/.env); `--admin` / `--fara-admin` separa pasii care cer contul elastic |
+| `soc-metrics` si `verdicts-history` au mapping dinamic; `pipeline` (faza 26) se scrie la fiecare ciclu, si pe legacy | partea `--admin` (mapping-uri, indici, chei) se ruleaza din worktree INAINTE de checkout; checkout-ul verifica mapping-urile |
+| `soc-buckets`, `soc-learning-audit` nu exista; ES_LEARNING_WRITER_API_KEY / KIBANA_ALERT_TAGS_API_KEY lipsesc din soc.env | create la pasii 2-3 cu contul elastic (ELASTIC_PASSWORD exista in ~/lab/.env) |
+| agentii nu au sudo pe es-node-1 | aplicarea pe parti: `--admin` (contul elastic), checkout, `--config` (fara sudo), `--systemd` (omul, cu sudo); revenirea are `--fara-sudo` |
 | ExecStart instalat = cel din depozit (SHADOW_MODE=true) | verificat inainte si dupa; neatins |
 | timerele soc-* instalate: absence, backup-pull, backup-restore-test, exposure, fp-rate, llm-probe, nday, readiness, static, tier3 | scriptul activeaza DOAR soc-learn*; nu reactiveaza nimic altceva |
 
-Modificarile locale din productie (2026-12-02) si ce s-a adus pe ramura: comentariile explicative
-ale omului din orchestrator.py si deploy/soc-orchestrator.service (fara diacritice, in
-`elasticlab/apps/orchestrator.py` si in unitate; comentariul despre SHADOW fortat ramane cel vechi,
-ExecStart neatins). NU s-au adus, pentru ca schimba comportament testat/documentat si cer decizia
-omului: scoaterea lui `sdnotify.ready()`, a ordonarii cozii in restanta (`degraded.order_backlog`),
-a lui `stats["backlog"]` (fara el, `backlog` din type=cycle ar fi mereu false) si a campului
-`alerts_in_cases` (orchestrator.py, cycle_metrics.py, pas-10-12.md). Toate raman in stash/patch.
+Modificarile locale din productie (2026-12-02): NU s-au adus pe ramura; raman in stash si in patch
+(`~/lab-backups/faza24-<data>/modificari-locale.patch`; copia omului: `~/lab-local-edits-2026-12-02.patch`).
+Sunt comentarii de studiu (unele cu diacritice, cateva comentarii vechi sterse, inclusiv cel care
+explica de ce SHADOW e fortat in ExecStart) si schimbari de comportament care cer decizia omului:
+scoaterea lui `sdnotify.ready()`, a ordonarii cozii in restanta (`degraded.order_backlog`; pica
+`test_degraded.py::test_restanta_gravele_fara_model_si_primele`), a lui `stats["backlog"]` (fara el,
+`backlog` din type=cycle ar fi mereu false) si a campului `alerts_in_cases` (orchestrator.py,
+cycle_metrics.py, pas-10-12.md; alegere deliberata a omului, lasata lui).

@@ -10,7 +10,10 @@
 #      `--fara-admin` cheile doar se scot din soc.env; invalidarea o face omul (comanda e afisata);
 #   4. repornirea orchestratorului (ExecStart neatins) si verificarea ca ruleaza.
 #
-#     bash deploy/faza-24-rollback.sh [--fara-admin]
+#     bash deploy/faza-24-rollback.sh [--fara-admin] [--fara-sudo]
+#
+# --fara-sudo (agentii nu au sudo): doar pasii 1 si 3 (soc.env, chei); pasii 2 si 4 se afiseaza ca
+# si comenzi pentru om. Pasul 1 are efect si fara repornire (data/cascade-off, de la ciclul urmator).
 #
 # Ce NU face: nu sterge indicii soc-buckets / soc-learning-audit si nici data/models (etichetele
 # omului si istoricul modelelor raman; stergerea, daca se vrea, e o comanda separata, manuala:
@@ -33,12 +36,14 @@ ROOT=$(pwd)
 ES="${ES_URL_ADMIN:-http://localhost:9200}"
 ENVF="$ROOT/soc.env"
 PY="$ROOT/venv/bin/python"
-ADMIN=1
-case "${1:-}" in
-  "") ;;
-  --fara-admin) ADMIN=0 ;;
-  *) echo "folosire: $0 [--fara-admin]" >&2; exit 2 ;;
-esac
+ADMIN=1 SUDO=1
+for a in "$@"; do
+  case "$a" in
+    --fara-admin) ADMIN=0 ;;
+    --fara-sudo) SUDO=0 ;;
+    *) echo "folosire: $0 [--fara-admin] [--fara-sudo]" >&2; exit 2 ;;
+  esac
+done
 say() { printf '\n== %s\n' "$*"; }
 ok()  { printf '   OK  %s\n' "$*"; }
 
@@ -66,6 +71,10 @@ del_env T1_CASCADE && printf 'T1_CASCADE=off\n' >> "$ENVF" && chmod 600 "$ENVF" 
 del_env SOC_BUS && ok "SOC_BUS scos (implicit: in proces)"
 
 say "2. Unitatile soc-learn*"
+if [ "$SUDO" = 0 ]; then
+  echo "   (fara sudo) OMUL ruleaza:"
+  echo "     for u in soc-learn soc-learn-guard soc-learn-gold; do sudo systemctl disable --now \$u.timer; sudo rm -f /etc/systemd/system/\$u.timer /etc/systemd/system/\$u.service; done; sudo systemctl daemon-reload"
+else
 for u in soc-learn soc-learn-guard soc-learn-gold; do
   # disable --now pe o unitate inexistenta nu e eroare de oprire (|| true).
   sudo systemctl disable --now "$u.timer" 2>/dev/null || true
@@ -73,6 +82,7 @@ for u in soc-learn soc-learn-guard soc-learn-gold; do
 done
 sudo systemctl daemon-reload
 ok "soc-learn* oprite si scoase"
+fi
 
 say "3. Cheile fazei"
 PW=""
@@ -98,6 +108,10 @@ fi
 del_env ES_LEARNING_WRITER_API_KEY && del_env KIBANA_ALERT_TAGS_API_KEY && ok "cheile scoase din soc.env"
 
 say "4. Repornirea orchestratorului"
+if [ "$SUDO" = 0 ]; then
+  echo "   (fara sudo) OMUL ruleaza: sudo systemctl restart soc-orchestrator   (cheile scoase din soc.env)"
+  exit 0
+fi
 sudo systemctl restart soc-orchestrator
 sleep 20
 if systemctl is-active --quiet soc-orchestrator; then

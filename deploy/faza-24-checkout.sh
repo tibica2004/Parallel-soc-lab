@@ -2,12 +2,19 @@
 # =================================================================================================
 # Faza 24 — PREGATIREA checkout-ului de productie (~/lab) pentru deploy/faza-24-apply.sh, pe es-node-1.
 #
-# Se ruleaza DIN WORKTREE-UL fazei (in ~/lab inca e codul vechi, fara acest fisier):
+# Se ruleaza ca tiberiu, FARA sudo, DIN WORKTREE-UL fazei (in ~/lab inca e codul vechi, fara acest
+# fisier), DUPA partea --admin a scriptului de aplicare (mapping-urile trebuie sa existe inainte ca
+# orchestratorul sa porneasca pe codul nou):
 #
+#     LAB=~/lab bash ~/lab-faza24/deploy/faza-24-apply.sh --admin
 #     bash ~/lab-faza24/deploy/faza-24-checkout.sh            # tinta implicita: ~/lab
-#     # apoi: cd ~/lab && bash deploy/faza-24-apply.sh
+#     cd ~/lab && bash deploy/faza-24-apply.sh --config && bash deploy/faza-24-apply.sh --systemd
 #
 # Ce face (idempotent: daca ~/lab e deja curat pe commitul fazei, nu schimba nimic):
+#   0. verifica INAINTE de orice (fara efecte) ca mapping-urile fazei sunt deja puse (partea --admin).
+#      Orchestratorul NU se opreste (agentii nu au sudo): procesul vechi ruleaza mai departe pana la
+#      repornirea din partea --systemd; o repornire neplanificata intre timp porneste codul nou cu
+#      T1_CASCADE lipsa (= off) sau shadow, pe mapping-uri deja puse;
 #   1. copie de siguranta in ~/lab-backups/faza24-<data>/ (700): HEAD-ul si ramura de dinainte,
 #      modificarile locale necomise ca PATCH (git diff), starea git, soc.env (600) si unitatile
 #      systemd soc-* instalate;
@@ -15,12 +22,9 @@
 #      se noteaza in copie. Nimic nu se pierde: patch-ul + stash-ul;
 #   3. fisierele NEURMARITE care ar bloca checkout-ul (exista si pe ramura): daca sunt identice cu cele
 #      de pe ramura, se muta in copie; daca difera, scriptul se opreste (decide omul);
-#   4. opreste soc-orchestrator (cere sudo): altfel, la o repornire (Restart=on-failure, watchdog)
-#      codul nou ar scrie in soc-metrics/verdicts-history INAINTE ca faza-24-apply.sh sa puna
-#      mapping-urile. faza-24-apply.sh il porneste la pasul 7;
-#   5. `git checkout --detach <commit>`: ramura e deja checkout in worktree-ul ~/lab-faza24 (git nu
+#   4. `git checkout --detach <commit>`: ramura e deja checkout in worktree-ul ~/lab-faza24 (git nu
 #      permite aceeasi ramura in doua worktree-uri), iar HEAD detasat fixeaza exact commitul revizuit;
-#   6. verificari: arborele curat, `import orchestrator` = modulul din pachet (fisierul subtire),
+#   5. verificari: arborele curat, `import orchestrator` = modulul din pachet (fisierul subtire),
 #      bytecode precompilat (serviciul are sistemul de fisiere read-only in afara de data/).
 #
 # Ce NU face: nu atinge soc.env, ExecStart, Elasticsearch sau alte servicii. Revenire la codul
@@ -35,7 +39,7 @@ say() { printf '\n== %s\n' "$*"; }
 ok()  { printf '   OK  %s\n' "$*"; }
 die() { printf '   EROARE  %s\n' "$*" >&2; exit 1; }
 
-say "0. Tinta"
+say "Tinta"
 git -C "$LAB" rev-parse --git-dir >/dev/null 2>&1 || die "$LAB nu e un depozit git"
 [ "$SRC" != "$LAB" ] || die "ruleaza scriptul din worktree-ul fazei (~/lab-faza24), nu din $LAB"
 TARGET=$(git -C "$LAB" rev-parse --verify "${FAZA24_COMMIT:-$BRANCH}^{commit}") \
@@ -48,10 +52,29 @@ STASH=""
 ok "tinta: $TARGET ($BRANCH); acum: $HEAD_NOW $REF_NOW"
 if [ "$HEAD_NOW" = "$TARGET" ] && [ -z "$DIRTY" ]; then
   ok "$LAB e deja pe commitul fazei, curat: nimic de facut"
-  echo "   Urmatorul pas: cd $LAB && bash deploy/faza-24-apply.sh"
+  echo "   Urmatorii pasi: cd $LAB && bash deploy/faza-24-apply.sh --config, apoi --systemd (omul, sudo)"
   exit 0
 fi
 [ -x "$LAB/venv/bin/python" ] || die "lipseste venv-ul de productie ($LAB/venv/bin/python)"
+
+say "0. Mapping-urile fazei (partea --admin a scriptului de aplicare) sunt puse?"
+[ -f "$LAB/soc.env" ] || die "lipseste $LAB/soc.env"
+grep -qE '^ES_READER_API_KEY=.' "$LAB/soc.env" || die "ES_READER_API_KEY lipsa in soc.env"
+grep -qE '^ES_LEARNING_WRITER_API_KEY=.' "$LAB/soc.env" \
+  || die "ES_LEARNING_WRITER_API_KEY lipsa: ruleaza intai LAB=$LAB bash $SRC/deploy/faza-24-apply.sh --admin"
+"$LAB/venv/bin/python" - "${ES_URL_ADMIN:-http://localhost:9200}" "$LAB/soc.env" <<'PYEOF' \
+  || die "mapping-urile fazei lipsesc: ruleaza intai LAB=$LAB bash $SRC/deploy/faza-24-apply.sh --admin"
+import json, sys, urllib.request
+es, envf = sys.argv[1], sys.argv[2]
+key = next(l.split("=", 1)[1].strip().strip('"') for l in open(envf, encoding="utf-8")
+           if l.startswith("ES_READER_API_KEY="))
+for idx, f in (("verdicts-history", "cascade.step"), ("soc-metrics", "pipeline")):
+    req = urllib.request.Request(f"{es}/{idx}/_mapping/field/{f}", headers={"Authorization": f"ApiKey {key}"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        if not any(m["mappings"].get(f) for m in json.load(r).values()):
+            sys.exit(f"{idx}.{f} nemapat")
+PYEOF
+ok "mapping-urile fazelor 24/26 exista; orchestratorul ramane pornit (repornirea: --systemd)"
 
 say "1. Copia de siguranta"
 BK="$HOME/lab-backups/faza24-$(date +%Y%m%d-%H%M%S)"
@@ -91,17 +114,13 @@ done < <(LC_ALL=C comm -12 <(git -C "$LAB" ls-files --others | LC_ALL=C sort) \
                            <(git -C "$LAB" ls-tree -r --name-only "$TARGET" | LC_ALL=C sort))
 ok "$moved fisiere identice cu cele de pe ramura mutate in $BK/neurmarite"
 
-say "4. Oprirea orchestratorului (cere sudo; il porneste faza-24-apply.sh, pasul 7)"
-sudo systemctl stop soc-orchestrator
-ok "soc-orchestrator: $(systemctl is-active soc-orchestrator || true)"
-
-say "5. Checkout"
+say "4. Checkout"
 git -C "$LAB" checkout --detach "$TARGET"
 [ "$(git -C "$LAB" rev-parse HEAD)" = "$TARGET" ] || die "HEAD nu e pe $TARGET"
 [ -z "$(git -C "$LAB" status --porcelain --untracked-files=no)" ] || die "arbore murdar dupa checkout"
 ok "$LAB pe $TARGET (HEAD detasat; ramura $BRANCH ramane in worktree-ul ~/lab-faza24)"
 
-say "6. Verificari"
+say "5. Verificari"
 ( cd "$LAB" && env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 ES_API_KEY=x venv/bin/python -c '
 import orchestrator, elasticlab.apps.orchestrator as m
 assert orchestrator is m, "fisierul subtire nu da modulul din pachet"
@@ -110,9 +129,10 @@ print("   OK  import orchestrator -> elasticlab.apps.orchestrator")' )
 cat <<EOT
 
 Gata. Copia de siguranta: $BK
-   Urmatorul pas:  cd $LAB && bash deploy/faza-24-apply.sh
-   Orchestratorul e OPRIT pana la pasul 7 al scriptului de aplicare.
+   Urmatorii pasi:  cd $LAB && bash deploy/faza-24-apply.sh --config      (fara sudo)
+                    cd $LAB && bash deploy/faza-24-apply.sh --systemd     (OMUL, cu sudo)
+   Procesul orchestratorului inca ruleaza codul vechi incarcat in memorie; reporneste-l curand.
    Inapoi la codul vechi (fara aplicare):
        git -C $LAB checkout $BACK${STASH:+ && git -C $LAB stash apply $STASH}
-       sudo systemctl start soc-orchestrator
+       sudo systemctl restart soc-orchestrator     # doar daca a apucat sa reporneasca pe codul nou
 EOT

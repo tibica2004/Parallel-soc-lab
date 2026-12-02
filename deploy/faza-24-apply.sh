@@ -2,21 +2,22 @@
 # =================================================================================================
 # Faza 24 (decizia invatata din etichete, in stil Arcanna) — SCRIPTUL DE APLICARE, pentru OM.
 #
-# Se ruleaza pe es-node-1, din checkout-ul de productie (~/lab) adus pe commitul fazei, DUPA
-# revizuirea pull request-ului. Checkout-ul il pregateste deploy/faza-24-checkout.sh (copie de
-# siguranta + patch + git stash pentru modificarile locale necomise, HEAD detasat pe commitul fazei,
-# orchestratorul oprit ca sa nu scrie cu codul nou inainte de mapping-uri):
+# Se ruleaza pe es-node-1 ca tiberiu (NU ca root; sudo il cere doar partea --systemd), DUPA
+# revizuirea pull request-ului. Ordinea, pe parti (fiecare idempotenta, fiecare reface verificarile):
 #
-#     bash ~/lab-faza24/deploy/faza-24-checkout.sh
-#     cd ~/lab && bash deploy/faza-24-apply.sh               # tot (cere contul elastic + sudo)
+#   a) --admin    pasii 1-3: indici, mapping-uri, chei. Cere contul elastic (ELASTIC_PASSWORD din
+#                 ~/lab/.env), fara sudo. Se ruleaza INAINTE de checkout, din worktree-ul fazei, pe
+#                 soc.env-ul de productie (mapping-urile si cheile sunt doar adaugate; codul vechi le
+#                 ignora), ca orice pornire a codului nou sa gaseasca mapping-urile la locul lor:
+#                     LAB=~/lab bash ~/lab-faza24/deploy/faza-24-apply.sh --admin
+#   b) checkout-ul ~/lab (fara sudo): bash ~/lab-faza24/deploy/faza-24-checkout.sh
+#   c) --config   pasii 1, verificarea 2-3, 4-5: soc.env (T1_CASCADE=shadow, ...) si data/models.
+#                 Fara sudo, fara contul elastic:   cd ~/lab && bash deploy/faza-24-apply.sh --config
+#   d) --systemd  pasii 1, verificarea 2-5, 6-7: unitatile soc-learn* si repornirea orchestratorului.
+#                 OMUL, cu parola de sudo:          cd ~/lab && bash deploy/faza-24-apply.sh --systemd
 #
-# Contul elastic (parola in ~/lab/.env, ELASTIC_PASSWORD) trebuie DOAR la pasii 2-3 (indici,
-# mapping-uri, chei). Daca cel care ruleaza nu are voie sa-l foloseasca, aplicarea se imparte:
-#
-#     bash deploy/faza-24-apply.sh --admin        # OMUL: pasii 1-3 (contul elastic; fara sudo)
-#     bash deploy/faza-24-apply.sh --fara-admin   # oricine cu sudo: pasii 1, verificarea 2-3, 4-7
-#
-# Codul SOC-ului nu foloseste contul elastic (L7).
+# Fara argument: toate partile (a, c, d), din ~/lab dupa checkout. Codul SOC-ului nu foloseste contul
+# elastic (L7).
 #
 # Ce face (toti pasii sunt idempotenti: a doua rulare nu schimba nimic din ce exista deja; orice
 # eroare opreste scriptul — set -euo pipefail, fiecare apel HTTP verificat):
@@ -44,18 +45,24 @@ cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 ES="${ES_URL_ADMIN:-http://localhost:9200}"
 KB="${KIBANA_URL_ADMIN:-http://localhost:5601}"
-PY="$ROOT/venv/bin/python"
-ENVF="$ROOT/soc.env"
+# LAB = checkout-ul de productie (soc.env, .env, venv, data/); implicit acelasi cu depozitul
+# scriptului. Din worktree (partea --admin): LAB=~/lab.
+LAB=$(cd "${LAB:-$ROOT}" && pwd)
+PY="$LAB/venv/bin/python"
+ENVF="$LAB/soc.env"
 BKDIR="$HOME/lab-backups"
 SYSTEMD_DIR="${SYSTEMD_DIR:-/etc/systemd/system}"
 
-MODE=all
+DO_ADMIN=1 DO_CONFIG=1 DO_SYSTEMD=1
 case "${1:-}" in
   "") ;;
-  --admin) MODE="admin" ;;
-  --fara-admin) MODE="noadmin" ;;
-  *) echo "folosire: $0 [--admin | --fara-admin]" >&2; exit 2 ;;
+  --admin) DO_CONFIG=0 DO_SYSTEMD=0 ;;
+  --config) DO_ADMIN=0 DO_SYSTEMD=0 ;;
+  --systemd) DO_ADMIN=0 DO_CONFIG=0 ;;
+  --fara-admin) DO_ADMIN=0 ;;
+  *) echo "folosire: $0 [--admin | --config | --systemd | --fara-admin]" >&2; exit 2 ;;
 esac
+[ "$(id -u)" != 0 ] || { echo "nu rula ca root: ruleaza ca tiberiu (sudo se cere doar unde trebuie)" >&2; exit 2; }
 
 say() { printf '\n== %s\n' "$*"; }
 ok()  { printf '   OK  %s\n' "$*"; }
@@ -154,11 +161,11 @@ have=$(grep '^ExecStart=' "$SYSTEMD_DIR/soc-orchestrator.service" 2>/dev/null ||
 printf '%s\n' "$want" | grep -q '^ExecStart=/usr/bin/env SHADOW_MODE=true ' || die "ExecStart fara SHADOW_MODE=true"
 ok "ExecStart neschimbat, shadow fortat"
 
-if [ "$MODE" != noadmin ]; then
+if [ "$DO_ADMIN" = 1 ]; then
   # Parola elastic, citita fara afisare (doar pentru pasii 2-3).
-  PW=$(grep -E '^ELASTIC_PASSWORD=' "$ROOT/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"'"'"'' || true)
-  [ -n "$PW" ] || die "ELASTIC_PASSWORD lipsa in $ROOT/.env. Pasii 2-3 cer contul elastic: omul ruleaza
-         'bash deploy/faza-24-apply.sh --admin', apoi 'bash deploy/faza-24-apply.sh --fara-admin'"
+  PW=$(grep -E '^ELASTIC_PASSWORD=' "$LAB/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"'"'"'' || true)
+  [ -n "$PW" ] || die "ELASTIC_PASSWORD lipsa in $LAB/.env. Pasii 2-3 cer contul elastic: omul ruleaza
+         'bash deploy/faza-24-apply.sh --admin', apoi partile --config si --systemd"
   ADM_B64=$(printf 'elastic:%s' "$PW" | base64 -w0); unset PW
   adm GET "$ES/_security/_authenticate"
   [ "$ADM_CODE" = 200 ] || die "contul elastic nu se autentifica (HTTP $ADM_CODE)"
@@ -166,7 +173,7 @@ if [ "$MODE" != noadmin ]; then
 fi
 
 # ---------------------------------------------------------------------------------------------
-if [ "$MODE" != noadmin ]; then
+if [ "$DO_ADMIN" = 1 ]; then
 say "2. Indicii si campurile noi"
 # soc-buckets: un document per grup (_id = bucket_id). Mapping explicit: identificatorii si valorile
 # punctelor de decizie sunt keyword (interogari term), voturile si exemplele nu se indexeaza.
@@ -309,7 +316,7 @@ print(json.dumps(["feature_" + i + ".all" for i in out]))')
   unset enc
   ok "KIBANA_ALERT_TAGS_API_KEY adaugata (proba pe API-ul de etichete: 200)"
 fi
-fi   # MODE != noadmin
+fi   # DO_ADMIN
 
 # ---------------------------------------------------------------------------------------------
 say "2-3. Verificarea indicilor, mapping-urilor si cheilor (fara contul elastic)"
@@ -342,11 +349,11 @@ for idx in soc-buckets soc-learning-audit; do
 done
 ok "soc-buckets si soc-learning-audit exista"
 has_env ES_READER_API_KEY || die "ES_READER_API_KEY lipsa in soc.env (verificarea mapping-urilor)"
-"$PY" - "$ES" <<'PYEOF' || die "mapping-urile fazei lipsesc sau au alt tip; ruleaza --admin"
+"$PY" - "$ES" "$ENVF" <<'PYEOF' || die "mapping-urile fazei lipsesc sau au alt tip; ruleaza --admin"
 import json, os, sys, urllib.request
 es = sys.argv[1]
 # GET _mapping cere view_index_metadata: cheia de citire larga (ES_READER_API_KEY) il are.
-key = next(l.split("=", 1)[1].strip().strip('"') for l in open("soc.env", encoding="utf-8")
+key = next(l.split("=", 1)[1].strip().strip('"') for l in open(sys.argv[2], encoding="utf-8")
            if l.startswith("ES_READER_API_KEY="))
 want = {"verdicts-history": {"cascade.pipeline": "keyword", "cascade.step": "keyword", "bucket_id": "keyword"},
         "soc-metrics": {"cascade.mode": "keyword", "pipeline": "keyword", "model_hash": "keyword"}}
@@ -365,12 +372,13 @@ if bad:
 PYEOF
 ok "mapping-urile fazelor 24/26 sunt la locul lor"
 
-if [ "$MODE" = admin ]; then
+if [ "$DO_CONFIG" = 0 ] && [ "$DO_SYSTEMD" = 0 ]; then
   trap - EXIT
-  say "Gata pasii 1-3 (contul elastic). Urmeaza, cu sudo: bash deploy/faza-24-apply.sh --fara-admin"
+  say "Gata pasii 1-3 (contul elastic). Urmeaza: deploy/faza-24-checkout.sh, apoi --config si --systemd"
   exit 0
 fi
 
+if [ "$DO_CONFIG" = 1 ]; then
 # ---------------------------------------------------------------------------------------------
 say "4. Setarile noi in soc.env (L1: in soc.env, nu in ExecStart)"
 install -d -m 700 "$BKDIR"
@@ -384,15 +392,26 @@ ok "T1_CASCADE=shadow"
 # Magistrala in proces (implicita); RabbitMQ ramane dezactivat.
 printf 'inprocess' | set_env SOC_BUS;                     ok "SOC_BUS=inprocess"
 # Oprirea de urgenta fara repornire: `touch data/cascade-off` -> off de la urmatorul ciclu.
-printf '%s' "$ROOT/data/cascade-off" | set_env CASCADE_KILL_FILE; ok "CASCADE_KILL_FILE=data/cascade-off"
-printf '%s' "$ROOT/data/models" | set_env SOC_MODELS_DIR;         ok "SOC_MODELS_DIR=data/models"
+printf '%s' "$LAB/data/cascade-off" | set_env CASCADE_KILL_FILE; ok "CASCADE_KILL_FILE=data/cascade-off"
+printf '%s' "$LAB/data/models" | set_env SOC_MODELS_DIR;         ok "SOC_MODELS_DIR=data/models"
 
 # ---------------------------------------------------------------------------------------------
 say "5. Registrul modelelor"
-install -d -m 750 "$ROOT/data/models" && ok "data/models (750)"
+install -d -m 750 "$LAB/data/models" && ok "data/models (750)"
+fi   # DO_CONFIG
+
+if [ "$DO_SYSTEMD" = 0 ]; then
+  trap - EXIT
+  say "Gata pasii 4-5 (soc.env, data/models). Urmeaza, OMUL cu sudo: bash deploy/faza-24-apply.sh --systemd"
+  exit 0
+fi
+[ "$(get_env T1_CASCADE)" = shadow ] && [ -d "$LAB/data/models" ] \
+  || die "soc.env/data nu sunt pregatite (T1_CASCADE trebuie sa fie shadow): ruleaza intai --config"
+[ "$ROOT" = "$LAB" ] || die "partea --systemd se ruleaza din checkout-ul de productie ($LAB), nu din worktree"
 
 # ---------------------------------------------------------------------------------------------
 say "6. Unitatile systemd noi (cer sudo); DOAR soc-learn*, nicio alta unitate"
+sudo -v || die "sudo nu e disponibil: partea --systemd o ruleaza omul"
 for u in soc-learn soc-learn-guard soc-learn-gold; do
   for ext in service timer; do
     # install e idempotent: acelasi continut -> acelasi fisier.
@@ -441,8 +460,8 @@ print(current_mode(env).value)
 PYEOF
 )
 if [ "$cm" != shadow ]; then
-  [ ! -e "$ROOT/data/cascade-off" ] || die "cascada: off, pentru ca exista data/cascade-off (oprirea de urgenta,
-         pusa de om sau de faza-24-rollback.sh). Daca vrei umbra: rm $ROOT/data/cascade-off (efect la ciclul urmator)"
+  [ ! -e "$LAB/data/cascade-off" ] || die "cascada: off, pentru ca exista data/cascade-off (oprirea de urgenta,
+         pusa de om sau de faza-24-rollback.sh). Daca vrei umbra: rm $LAB/data/cascade-off (efect la ciclul urmator)"
   die "cascada vazuta de cod: '$cm' (asteptat shadow)"
 fi
 ok "cascada: shadow"
