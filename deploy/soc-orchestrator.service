@@ -34,8 +34,9 @@ NotifyAccess=main
 WatchdogSec=900
 # Varf masurat: 119 MB. Plafonul opreste o scurgere sa sufoce ES-ul de pe acelasi host.
 MemoryMax=2G
-# Fara oprire gratioasa in cod (SIGTERM opreste procesul; scrierile sunt cereri ES independente,
-# iar cursorul avanseaza doar dupa procesare): 30 s ajung, apoi SIGKILL.
+# La SIGTERM orchestratorul abandoneaza cazul in lucru (se reia la repornire), salveaza cheile
+# vazute, nu muta cursorul si iese cu 0. Daca oprirea nu se termina in 30 s, systemd trimite
+# SIGKILL; cazul neterminat se reia tot de la cursor.
 TimeoutStopSec=30
 # Intarire comuna: sistem de fisiere read-only in afara de ReadWritePaths, fara privilegii noi.
 # Aplicatia sta in /home (ProtectHome=read-only, nu yes) si scrie doar sub data/.

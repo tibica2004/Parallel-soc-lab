@@ -22,9 +22,10 @@ Securitate, pe scurt:
 
 Faza 24 (decizia invatata): etichetarea pe GRUP (soc-buckets), unul cate unul sau in bloc, dintr-o
 coada ordonata de cod (incertitudine x volum); verdictul sistemului e ascuns pana cand omul curent a
-votat. Mai multi oameni: LABEL_UI_USERS="nume:sare:hash,..." (pbkdf2-sha256, generat cu
---hash-parola); fiecare vot poarta numele din sesiune, consensul e votul majoritar. Fara
-LABEL_UI_USERS ramane parola unica (utilizatorul "operator"). API JSON autentificat cu token
+votat. Mai multi oameni: LABEL_UI_USERS="nume:iteratii:sare:hash,..." (pbkdf2-sha256, 600 000 de
+iteratii, generat cu --hash-parola; intrarile vechi "nume:sare:hash" raman valabile); fiecare vot
+poarta numele din sesiune, consensul e votul majoritar. O intrare gresita in LABEL_UI_USERS opreste
+pornirea (cod 2), nu se sare in tacere. Fara LABEL_UI_USERS ramane parola unica (utilizatorul "operator"). API JSON autentificat cu token
 (LABEL_UI_API_TOKENS="nume:sha256(token),..."): POST /api/feedback, POST /api/train,
 GET /api/decision/{bucket_id}. Votul pe grup NU pune ground_truth pe alertele din grup (L2).
 

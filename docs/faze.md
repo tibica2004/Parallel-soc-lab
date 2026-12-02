@@ -221,3 +221,21 @@ docs/pasi/pas-27.md.
 
 Stare 2026-12-02: cod si teste pe ramura (1708 teste local, 17 noi; import-linter 8/8; prompt_set
 neschimbat 23664c93b9cd). Nimic aplicat pe hosturi; depinde de aplicarea fazei 24.
+
+## Faza 28 — pregatirea pentru productie (`final`)
+
+Fara functii noi de detectie sau de verdict: intarirea a ce exista, in doua valuri de agenti pe zone de
+fisiere (2026-12-02). Valul 1: oprire curata si pornire validata a orchestratorului, cazul nescris tine
+cursorul, manifestul modelelor cu lacat, porti de activare cu minime de cazuri (MIN_VALIDATION_CLOSURES,
+MIN_VALIDATION_ATTACKS, MIN_SHADOW_CLOSURES), interfata intarita (sesiuni, limitator, /healthz), o
+singura cale de instalare (deploy/install.sh), unitati intarite cu OnFailure. Valul 2, operare:
+soc-cases scris doar conditionat (inchiderea omului nu se mai pierde sub un verdict simultan), scrierile
+omului vizibile imediat, autentificarea interfetei inchisa la greseala si PBKDF2 la 600 000 de iteratii,
+coada cazurilor ordonata de cod cu varsta si termen, soc-absence care tace pentru gazdele sterse si
+pazeste unitatile programate si ciclurile esuate, unitati care nu mai repornesc in bucla la un refuz de
+pornire si un Tier 3 al carui esec se vede. Detalii, campurile noi si ce are de facut omul:
+docs/pasi/pas-28.md.
+
+Stare 2026-12-02: cod si teste pe ramura (2023 de teste local dupa partea de operare a valului 2;
+import-linter 8/8; prompt_set neschimbat 23664c93b9cd). NIMIC verificat pe es-node-1: fara sudo, fara
+contul elastic, fara ssh. Portile cu atacuri reale raman datorate (web-prod lipseste).

@@ -5,8 +5,9 @@ local (qwen3:14b prin Ollama) si cod determinist in jurul lui. EXCLUSIV DEFENSIV
 nicio actiune automata pe hosturi. Proiect de licenta (CTI, AC Iasi) + stagiu. Documentatia si
 comentariile sunt in romana, fara diacritice.
 
-Acest fisier e punctul de intrare si descrie sistemul asa cum e ACUM (2026-12-02). Istoricul celor 27
-de faze e in `docs/faze.md` si `docs/pasi/`; ce a ramas de facut e in `DE_FACUT.md`.
+Acest fisier e punctul de intrare si descrie sistemul asa cum e ACUM (2026-12-02). Istoricul celor 28
+de faze e in `docs/faze.md` si `docs/pasi/` (ultima, pregatirea pentru productie: `docs/pasi/pas-28.md`);
+ce a ramas de facut e in `DE_FACUT.md`.
 
 ## Starea de azi, pe scurt
 
@@ -149,7 +150,7 @@ o versiune se schimba in ambele, apoi `make check` si `make audit`. Prompturile 
 | `soc-orchestrator` | permanent (watchdog 900 s) | ciclul de triaj si investigatie, shadow fortat |
 | `soc-llm-tunnel` | permanent | tunelul autossh spre Ollama (localhost:11434) |
 | `soc-label-ui` | permanent | interfata de etichetare (:8088) |
-| `soc-absence`, `soc-llm-probe` | la minut | absenta/integritate; sonda modelului |
+| `soc-absence`, `soc-llm-probe` | la minut | absenta/integritate (si paza celorlalte unitati, vezi mai jos); sonda modelului |
 | `soc-learn-guard` | la 5 minute | garda controlorului: retrogradeaza modelele la un declansator |
 | `soc-exposure` | la 15 minute | corelatia de expunere WordPress |
 | `soc-tier3`, `soc-learn` | orar | incidente, reguli, vanatoare; antrenare + controlor |
@@ -160,17 +161,44 @@ o versiune se schimba in ambele, apoi `make check` si `make audit`. Prompturile 
 
 Jurnal: `journalctl -u soc-orchestrator -f`. Stare de ansamblu: `bash deploy/install.sh verify`.
 
+**Ce se intampla la o pornire gresita.** `soc-orchestrator` si `soc-label-ui` verifica intai sintaxa
+codului (`ExecStartPre`, `deploy/soc-syntax-check.py`, nu scrie nimic): o editare de mana gresita apare
+in jurnal cu fisierul si linia, iar unitatea reincearca singura pana e reparata. Orchestratorul NU mai
+reporneste in bucla cand refuza sa porneasca: cod 2 = configurare gresita, 3 = prompturi schimbate fara
+versiune, 4 = `SOC_PIPELINE` invalid (unitatea ramane "failed", vine un mesaj pe Discord; dupa reparatie:
+`sudo systemctl restart soc-orchestrator`). Codul 5 (Elasticsearch inca nepornit) reporneste singur.
+Interfata iese cu 2 la configurare invalida, inclusiv la o intrare gresita in `LABEL_UI_USERS`.
+
+**Cine pazeste ce** (`soc-absence`, la minut; fiecare problema = mesaj pe Discord + `integrity_alert` in
+`soc-incidents`): serviciile permanente (`soc-orchestrator`, `soc-llm-tunnel`, `soc-label-ui`); unitatile
+programate `soc-tier3`, `soc-learn`, `soc-learn-guard`, `soc-learn-gold` (alerta `unit_stale` cand ultima
+rulare REUSITA e mai veche de 180 / 180 / 20 / 1560 de minute, `ABSENCE_TIMER_UNITS`); ciclurile
+orchestratorului (lipsa, lente, sau esuate: `orchestrator_failing` la 3 esecuri la rand); sonda modelului;
+sanatatea clusterului; rotatia cheilor. `soc-tier3` esueaza acum vizibil daca oricare din cei patru pasi
+ai lui esueaza (toti patru ruleaza oricum).
+
 **Gazdele-tinta lipsesc.** `touch ~/lab/data/targets-absent` (sau `TARGET_HOSTS=absent` la pasul `config`)
 face ca `soc-backup-pull`, `soc-backup-restore-test` si `soc-static` sa fie sarite curat (jurnal:
-"skipped, unmet condition") in loc sa esueze. Dupa refacerea web-prod: `rm ~/lab/data/targets-absent`.
+"skipped, unmet condition") in loc sa esueze, iar `soc-absence` sa nu mai pagineze pentru backup, canar,
+fluxurile de telemetrie, agentul si hash-urile de pe web-prod (o linie informativa in jurnal pe rulare).
+Dupa refacerea web-prod: `rm ~/lab/data/targets-absent`.
 Un web-prod care exista dar nu raspunde ramane esec vizibil.
 
 **Interfata de etichetare** (`http://<LABEL_UI_HOST>:8088`, prin tunel SSH; autentificare cu
 `LABEL_UI_PASSWORD` sau `LABEL_UI_USERS`):
-`/` verdicte de etichetat (ground truth), `/cases` cazurile deschise (le inchide doar omul), `/buckets`
+`/` verdicte de etichetat (ground truth), `/cases` cazurile deschise (le inchide doar omul; coada "la om"
+e ordonata de cod dupa severitate, motive critice, nivel si varsta, cu varsta si starea termenului pe
+fiecare caz: `SOC_SLA_CRITICAL_MIN=30`, `SOC_SLA_HIGH_MIN=120`, `SOC_SLA_MEDIUM_MIN=480`,
+`SOC_SLA_LOW_MIN=1440` minute de la deschidere), `/buckets`
 grupurile cascadei (votul omului), `/pipelines` si `/p/<id>` starea modelelor, acuratetea, antrenarea la
 cerere si revenirea (administratori: `LABEL_UI_ADMINS`). Un utilizator nou: `python3 label_ui.py --hash-parola NUME`;
 un token de API: `python3 label_ui.py --token-nou NUME`. Criteriile de etichetare: `docs/standard-investigatie.md`.
+Intrarile din `LABEL_UI_USERS` au forma `nume:iteratii:sare:hash` (pbkdf2-sha256, 600 000 de iteratii); cele
+vechi, `nume:sare:hash`, raman valabile. `GET /healthz` (fara autentificare, fara date) raspunde
+`{"status": "ok", "es": true|false}`: procesul traieste si daca Elasticsearch ii raspunde. In spatele unui
+proxy TLS: `LABEL_UI_HTTPS=1` (cookie Secure + HSTS), `LABEL_UI_FORWARDED_ALLOW_IPS=<ip-ul proxy-ului>`,
+`LABEL_UI_ORIGINS=https://<numele public>`. Inchiderea unui caz si votul pe grup se vad imediat in liste
+(scriere cu `refresh=wait_for`) si nu se pot pierde sub o scriere simultana a orchestratorului.
 
 **Opriri de urgenta** (fara sudo, cu efect de la ciclul urmator):
 
@@ -200,7 +228,9 @@ cursor). Modelul cazut nu cere interventie: tot ce e in curs escaladeaza la om.
   `benign-gen`, `lab-sink`) sunt refacute. Ultima poarta trecuta: 2026-11-17, pe faza 22 (fast 4/4, dev
   recall 8/8 cu 1-2 FP, validare 8/8, injectie 4/4, suita 48/48; `results/README.md`). Schimbarile de dupa
   (lista in `DE_FACUT.md`, sectiunea 2) sunt acoperite doar de teste unitare.
-- **Instalarea e neverificata pe gazda reala** (fara sudo si fara contul elastic pentru agenti).
+- **Instalarea e neverificata pe gazda reala** (fara sudo si fara contul elastic pentru agenti). La fel
+  intarirea din faza 28 (unitatile schimbate, paza unitatilor programate, scrierea conditionata pe
+  `soc-cases`): verificata doar prin teste unitare; lista exacta in `docs/pasi/pas-28.md`.
 - **Indicii si cheile de baza nu se creeaza din script**: `ES_API_KEY`, `ES_READER_API_KEY`,
   `ES_WRITER_API_KEY`, cheile nday (`ES_VULNS_/INCIDENTS_/METRICS_WRITER_API_KEY`), `KIBANA_TIER3_API_KEY`
   si indicii `verdicts-history`, `soc-audit`, `soc-traces`, `soc-state`, `soc-incidents`, `soc-hunts`,
