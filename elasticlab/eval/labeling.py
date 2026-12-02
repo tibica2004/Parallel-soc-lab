@@ -25,8 +25,24 @@ NON_CLOSE_ACTIONS = {"escalate_human", "block_ip_ttl", "freeze_process",
                      "quarantine_file", "isolate_host", "kill_process"}
 
 # ID-urile generate de Elasticsearch: base64 url-safe, ~20 caractere.
-DOC_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
+# \Z, nu $: `$` accepta si un "\n" la sfarsit ("abc\n" ar trece drept identificator valid).
+DOC_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}\Z")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")   # permite \t si \n in note
+
+
+def normalize_notes(v):
+    """Sfarsiturile de rand ale formularelor HTML (un <textarea> trimite "\r\n") devin "\n" INAINTE
+    de verificarea lungimii si a caracterelor de control; altfel orice nota pe doua randuri scrisa
+    in browser era respinsa ("\r" e caracter de control)."""
+    return v.replace("\r\n", "\n").replace("\r", "\n") if isinstance(v, str) else v
+
+
+def clean_notes(v: str) -> str:
+    """Nota unui om: fara spatii la capete, fara caractere de control. ValueError daca le are."""
+    v = normalize_notes(v).strip()
+    if _CONTROL_RE.search(v):
+        raise ValueError("caractere de control in note")
+    return v
 
 GroundTruth = Literal["attack", "benign"]
 Outcome = Literal["TP", "FP", "FN", "TN"]
@@ -50,13 +66,15 @@ class LabelInput(BaseModel):
             raise ValueError("doc_id respins")
         return v
 
+    @field_validator("notes", mode="before")
+    @classmethod
+    def _newlines(cls, v):
+        return normalize_notes(v)
+
     @field_validator("notes")
     @classmethod
     def _clean_notes(cls, v: str) -> str:
-        v = v.strip()
-        if _CONTROL_RE.search(v):
-            raise ValueError("caractere de control in note")
-        return v
+        return clean_notes(v)
 
 
 def is_flagged(classification: str | None, proposed_action: str | None) -> bool:
@@ -102,8 +120,8 @@ def build_label_update(verdict_doc: dict, label: LabelInput, now: datetime) -> d
 # Grupul primeste VOTUL omului; verdictele (alertele) din grup NU primesc ground_truth (L2).
 # ------------------------------------------------------------------------------------------------
 
-USER_RE = re.compile(r"^[a-z][a-z0-9_.\-]{0,31}$")
-BUCKET_RE = re.compile(r"^b[0-9a-f]{24}$")
+USER_RE = re.compile(r"^[a-z][a-z0-9_.\-]{0,31}\Z")
+BUCKET_RE = re.compile(r"^b[0-9a-f]{24}\Z")
 MAX_BULK = 200
 
 
@@ -121,19 +139,21 @@ class BucketLabelInput(BaseModel):
     def _valid_ids(cls, v: list[str]) -> list[str]:
         out = []
         for b in v:
-            if not BUCKET_RE.match(b or ""):
+            if not isinstance(b, str) or not BUCKET_RE.match(b):
                 raise ValueError("bucket_id respins")
             if b not in out:
                 out.append(b)
         return out
 
+    @field_validator("notes", mode="before")
+    @classmethod
+    def _newlines(cls, v):
+        return normalize_notes(v)
+
     @field_validator("notes")
     @classmethod
     def _clean(cls, v: str) -> str:
-        v = v.strip()
-        if _CONTROL_RE.search(v):
-            raise ValueError("caractere de control in note")
-        return v
+        return clean_notes(v)
 
 
 def build_bucket_vote(user: str, label: GroundTruth, notes: str, now: datetime) -> dict:
@@ -144,7 +164,7 @@ def build_bucket_vote(user: str, label: GroundTruth, notes: str, now: datetime) 
     if label not in ("attack", "benign"):
         raise ValueError("eticheta respinsa")
     return {"user": user, "label": label, "label_source": "human", "at": now.isoformat(),
-            "notes": (notes or "")[:500]}
+            "notes": clean_notes(notes or "")[:500]}
 
 
 def build_bucket_override(user: str, label: GroundTruth, notes: str, now: datetime) -> dict:
