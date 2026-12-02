@@ -2,6 +2,8 @@
 Description=Agentic SOC - tunel SSH spre modelul Qwen3 (Ollama pe GPU)
 After=network-online.target
 Wants=network-online.target
+# Tunelul nu renunta niciodata (fara limita de reporniri): fara el nu exista model.
+StartLimitIntervalSec=0
 
 [Service]
 User=tiberiu
@@ -12,6 +14,15 @@ ExecStart=/usr/bin/autossh -M 0 -N \
   -L 11434:localhost:11434 tiberiu@172.30.6.231
 Restart=always
 RestartSec=15
+# ssh citeste cheia si known_hosts din ~/.ssh: /home ramane accesibil (fara ProtectHome).
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
 
 [Install]
 WantedBy=multi-user.target

@@ -2,6 +2,7 @@
 Description=Agentic SOC - absenta si integritate (backup, servicii, canar, fluxuri web-prod, fleet-server)
 After=network-online.target
 Wants=network-online.target
+OnFailure=soc-notify-failure@%n.service
 
 [Service]
 Type=oneshot
@@ -15,3 +16,18 @@ Environment=PYTHONUNBUFFERED=1
 # Iesirea != 0 cand o verificare sau o scriere a esuat.
 ExecStart=/home/tiberiu/lab/venv/bin/python absence_check.py
 Nice=10
+# Intarire comuna: sistem de fisiere read-only in afara de ReadWritePaths, fara privilegii noi.
+# Aplicatia sta in /home (ProtectHome=read-only, nu yes) si scrie doar sub data/.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/tiberiu/lab/data
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+UMask=0077

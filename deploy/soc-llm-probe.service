@@ -1,6 +1,7 @@
 [Unit]
 Description=Agentic SOC - sonda LLM (tunel + model), pasul 7
 After=network-online.target soc-llm-tunnel.service
+OnFailure=soc-notify-failure@%n.service
 
 [Service]
 Type=oneshot
@@ -12,7 +13,18 @@ Environment=PYTHONUNBUFFERED=1
 # 3 esecuri consecutive -> integrity_alert llm_tunnel_down + Discord. Nu atinge hosturi.
 ExecStart=/home/tiberiu/lab/venv/bin/python llm_probe.py
 TimeoutStartSec=120
+# Intarire comuna: sistem de fisiere read-only in afara de ReadWritePaths, fara privilegii noi.
+# Aplicatia sta in /home (ProtectHome=read-only, nu yes) si scrie doar sub data/.
 NoNewPrivileges=yes
 ProtectSystem=strict
-PrivateTmp=yes
+ProtectHome=read-only
 ReadWritePaths=/home/tiberiu/lab/data
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+UMask=0077

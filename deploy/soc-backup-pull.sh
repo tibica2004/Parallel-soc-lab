@@ -12,10 +12,26 @@ DEST=${SOC_BACKUP_DEST:-/var/backups/web-prod}
 KEEP_DAYS=30
 DAY=$(date +%F)
 
-log() { logger -t soc-backup-pull "$*"; }
+# Gazda sursa declarata absenta de om (`touch ~/lab/data/targets-absent`; web-prod a fost sters pe
+# 2026-11-26): iesire 0 cu mesaj clar, nu un esec in fiecare noapte. Unitatea systemd are aceeasi
+# conditie (ConditionPathExists); verificarea de aici acopera rularea de mana. O gazda care doar nu
+# raspunde RAMANE esec (exit != 0): un backup lipsa nu se ascunde.
+ABSENT=${SOC_TARGETS_ABSENT_FILE:-$HOME/lab/data/targets-absent}
+
+log() { logger -t soc-backup-pull "$*"; echo "$*" >&2; }
 trap 'log "EROARE la linia $LINENO"' ERR
 
-rsync -a --no-owner --no-group --chmod=D700,F600 -e "ssh -i $KEY -o BatchMode=yes -o IdentitiesOnly=yes" "$SRC:" "$DEST/"
+if [ -e "$ABSENT" ]; then
+    log "SARIT: gazda sursa e declarata absenta ($ABSENT exista); sterge fisierul cand web-prod e refacut"
+    exit 0
+fi
+
+# ConnectTimeout: o gazda disparuta da esec in 15 s, nu dupa timeout-ul TCP implicit (minute).
+SSH="ssh -i $KEY -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15"
+if ! rsync -a --no-owner --no-group --chmod=D700,F600 --timeout=300 -e "$SSH" "$SRC:" "$DEST/"; then
+    log "EROARE rsync de la $SRC a esuat (gazda oprita/stearsa? daca nu mai exista: touch $ABSENT)"
+    exit 1
+fi
 
 sums="SHA256SUMS-$DAY"
 if [ ! -f "$DEST/$sums" ]; then

@@ -7,8 +7,14 @@ set -euo pipefail
 DIR=${SOC_BACKUP_DEST:-/var/backups/web-prod}
 MIN_TABLES=10
 
-db=$(ls -1 "$DIR"/db-*.sql.gz | tail -1)
-web=$(ls -1 "$DIR"/webroot-*.tar.gz | tail -1)
+# Fara nicio copie trasa (web-prod absent de la inceput): esec cu mesaj clar, nu o eroare de `ls`.
+db=$(find "$DIR" -maxdepth 1 -type f -name 'db-*.sql.gz' | sort | tail -1)
+web=$(find "$DIR" -maxdepth 1 -type f -name 'webroot-*.tar.gz' | sort | tail -1)
+if [ -z "$db" ] || [ -z "$web" ]; then
+    logger -t soc-backup-restore "EROARE nicio copie db-*.sql.gz / webroot-*.tar.gz in $DIR"
+    echo "EROARE: nicio copie db-*.sql.gz / webroot-*.tar.gz in $DIR" >&2
+    exit 1
+fi
 name="soc-restore-test-$$"
 
 cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }

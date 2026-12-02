@@ -2,6 +2,10 @@
 Description=Agentic SOC - test lunar de restore al backup-ului web-prod (MariaDB temporar fara retea)
 After=network-online.target docker.service
 Wants=docker.service
+OnFailure=soc-notify-failure@%n.service
+# Gazdele-tinta (web-prod) pot lipsi: `touch ~/lab/data/targets-absent` sare unitatea curat
+# (jurnal: "skipped, unmet condition"), fara esec la fiecare rulare. Vezi README.md, "Operare".
+ConditionPathExists=!/home/tiberiu/lab/data/targets-absent
 
 [Service]
 Type=oneshot
@@ -9,10 +13,20 @@ Type=oneshot
 User=tiberiu
 ExecStart=/usr/local/bin/soc-backup-restore-test.sh
 # Scrie doar stamp-ul .restore-test-ok in directorul de backup; containerul e efemer (--rm).
-ProtectSystem=strict
-ReadWritePaths=/var/backups/web-prod
-ProtectHome=read-only
-PrivateTmp=yes
-NoNewPrivileges=yes
 Nice=10
 TimeoutStartSec=20min
+# Intarire comuna: sistem de fisiere read-only in afara de ReadWritePaths, fara privilegii noi.
+# Aplicatia sta in /home (ProtectHome=read-only, nu yes) si scrie doar sub data/.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/backups/web-prod
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+UMask=0077
