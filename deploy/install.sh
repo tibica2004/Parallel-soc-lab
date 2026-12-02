@@ -1028,6 +1028,9 @@ step_verify() {
   [ "$(stat -c %a "$ENVF")" = 600 ] && ok "soc.env are drepturile 600" || bad "soc.env nu are drepturile 600"
   for k in "${REQUIRED_KEYS[@]}"; do has_env "$k" || bad "$k lipseste din soc.env (sau e CHANGE_ME)"; done
   ! grep -qE '^SHADOW_MODE=' "$ENVF" || warnf "SHADOW_MODE apare in soc.env (ignorat: ExecStart il forteaza)"
+  # Fara webhook nicio pagina nu pleaca: OnFailure, absenta, cazurile neinregistrate raman doar in jurnal.
+  { has_env SOC_DISCORD_WEBHOOK && get_env SOC_DISCORD_WEBHOOK | grep -qE '^https?://'; } \
+    || warnf "SOC_DISCORD_WEBHOOK lipseste sau nu e o adresa http(s): omul NU e paginat de nimic (notify.py)"
   has_env LABEL_UI_SECRET || warnf "LABEL_UI_SECRET lipseste: sesiunile interfetei se pierd la fiecare repornire"
   has_env LABEL_UI_PASSWORD || has_env LABEL_UI_USERS || warnf "nici LABEL_UI_PASSWORD, nici LABEL_UI_USERS: nimeni nu se poate autentifica in interfata"
   for f in data data/models; do [ -d "$LAB/$f" ] && [ -w "$LAB/$f" ] || bad "$f lipseste sau nu se poate scrie (pasul config)"; done
@@ -1105,7 +1108,11 @@ step_verify() {
   check_keys || fail=$((fail + 1))
 
   say "verify 7/7. Modelul si interfata"
-  c=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$(get_env OLLAMA_URL | sed 's#/v1/*$##')/api/tags" 2>/dev/null) || c=000
+  # Aceeasi adresa ca in cod (core/llm.py): LLM_BASE_URL daca e pusa, altfel OLLAMA_URL, altfel implicita.
+  out=$(get_env LLM_BASE_URL 2>/dev/null || true)
+  [ -n "$out" ] || out=$(get_env OLLAMA_URL 2>/dev/null || true)
+  [ -n "$out" ] || out=http://localhost:11434/v1
+  c=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$(printf '%s' "$out" | sed 's#/v1/*$##')/api/tags" 2>/dev/null) || c=000
   [ "$c" = 200 ] && ok "modelul raspunde prin tunel (GET /api/tags: 200)" || warnf "modelul nu raspunde prin tunel (HTTP $c): triajul escaladeaza la om pana revine"
 
   printf '\n== Rezultat: %s verificari picate, %s atentionari\n' "$fail" "$warn"

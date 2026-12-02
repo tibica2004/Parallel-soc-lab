@@ -101,8 +101,10 @@ def notify_human(title: str, detail: str = "", *, severity: str = "critical",
                  host: str | None = None) -> bool:
     """Trimite un pointer scurt pe Discord. Intoarce True daca a plecat, False altfel
     (webhook nesetat, dedup, sau esec de retea). Nu ridica niciodata exceptie."""
-    if not WEBHOOK:
-        logger.warning("SOC_DISCORD_WEBHOOK nesetat; notificare sarita: %s", title)
+    if not WEBHOOK.startswith(("https://", "http://")):
+        # Si substituentul din soc.env.example (CHANGE_ME) e "nesetat": inainte ajungea la
+        # requests.post, care esua de doua ori cu o pauza de 2 s la fiecare notificare.
+        logger.warning("SOC_DISCORD_WEBHOOK nesetat (sau nu e o adresa http); notificare sarita: %s", title)
         return False
 
     key = dedup_key or hashlib.sha256(f"{severity}|{title}".encode()).hexdigest()[:16]

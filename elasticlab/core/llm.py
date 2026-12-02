@@ -26,7 +26,7 @@ def model_name(role: str) -> str:
 
 
 def base_url(role: str) -> str:
-    return os.environ.get(f"LLM_BASE_URL_{role.upper()}") or os.environ.get("LLM_BASE_URL", OLLAMA)
+    return os.environ.get(f"LLM_BASE_URL_{role.upper()}") or os.environ.get("LLM_BASE_URL") or OLLAMA
 
 
 def get_llm(role: str, json_schema: dict | None = None) -> ChatOpenAI:
