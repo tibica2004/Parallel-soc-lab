@@ -2,6 +2,7 @@
 Description=Agentic SOC - interfata de etichetare (label_ui: verdicte, grupuri, cazuri, pipeline-uri)
 After=network-online.target docker.service
 Wants=network-online.target
+OnFailure=soc-notify-failure@%n.service
 
 [Service]
 User=tiberiu

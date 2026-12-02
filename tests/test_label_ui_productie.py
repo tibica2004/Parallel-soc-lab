@@ -1075,6 +1075,6 @@ def test_unitatea_systemd():
     assert "--host" not in start[0]                 # adresa vine din LABEL_UI_HOST (soc.env), validata in cod
     assert not any(ln.startswith(("ReadWritePaths=", "BindPaths=")) and ln != "ReadWritePaths=/home/tiberiu/lab/data"
                    for ln in lines)                 # scrie doar sub data/
-    # nimic din ce scriu altii nu o instaleaza: o pune omul
-    for script in (ROOT / "deploy").glob("*.sh"):
-        assert "soc-label-ui" not in script.read_text(encoding="utf-8"), script.name
+    # o instaleaza un singur script: deploy/install.sh, la pasul systemd (rulat de om, cu sudo)
+    users = [s.name for s in (ROOT / "deploy").glob("*.sh") if "soc-label-ui" in s.read_text(encoding="utf-8")]
+    assert users == ["install.sh"], users

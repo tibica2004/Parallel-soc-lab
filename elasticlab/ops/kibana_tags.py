@@ -5,7 +5,7 @@ Kibana al versiunii instalate (9.5): POST /api/detection_engine/signals/tags.
   - NU scrie direct in indexul de alerte si NU schimba starea alertei (deschisa/inchisa): API-ul
     folosit adauga/scoate doar etichete (`tags_to_add` / `tags_to_remove`), nimic altceva;
   - etichetele vin dintr-o multime inchisa (TAGS), niciodata din telemetrie;
-  - cheia: KIBANA_ALERT_TAGS_API_KEY (rol dedicat, creat de deploy/faza-24-apply.sh). Fara cheie:
+  - cheia: KIBANA_ALERT_TAGS_API_KEY (rol dedicat, creat de deploy/install.sh admin). Fara cheie:
     dry-run (cererea se inregistreaza, nu se trimite);
   - esecul nu atinge verdictul: `Tagger.tag` nu ridica exceptii la erori de retea sau de Kibana
     (intoarce False si tine minte ultima eroare, fara cheie in ea); timeout pe fiecare cerere;
