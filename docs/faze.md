@@ -5,7 +5,7 @@ Sursa: promptul de lucru din conversatia claude.ai (2026-10-09) si lista de sarc
 Starea la 2026-10-09: faza 0 (CLAUDE.md) facuta; faza 1 implementata pe ramura faza-01-securitate, cu rezultatele in results/*-faza1-2026-10-09-0534.txt (harness dev 14/14; harness fast de verificat ca s-a terminat 4/4).
 
 Starea la 2026-10-15: fazele 1-10 facute (vezi git log si results/). Faza 11 pe ramura faza-11-tier3:
-- 11a incidente: gata (incidents.py, tier3.py --once; attack_run.sh -> un singur incident).
+- 11a incidente: gata (incidents.py, tier3.py --once; attack_run.sh -> un singur incident; scriptul a fost scos pe 2026-12-02, il inlocuieste harness-ul).
 - 11b reguli: gata in dry-run (rules.py, tier3.py --once --reguli). Sursele golului: etichete umane de atac si Tier 2 malicious cu acord A/B. Nimic nu se creeaza in Kibana pana la: cheia Kibana separata (tier3-generated), filtrul tier3-shadow in orchestrator (cu harness dev + fast) si aprobarea lui Tiberiu.
 - 11c vanatoare ATT&CK (ramura faza-11c-vanatoare, 2026-10-16): hunt.py, 13 sabloane ES|QL scrise de om pe 12 tehnici; codul alege 2 tehnici/ora (cele vanate cel mai demult), modelul scrie ipoteza si alege sablonul + fereastra (HuntPlan validat, implicite la esec); potrivirile noi -> Case origin=tier3_hunt -> Tier 2 (max 3/rulare), restul la om; acoperirea, inclusiv negativa, in soc-hunts. Porti: dev 14/14 (recall 100%, FP 0/6); 566 teste. Timer: prima vanatoare automata 2026-10-16 07:06 (systemd: 2 potriviri la Tier 2; chei SSH: negasit).
 Ramase din diagrama: executorul dry-run (politici), scheduler-ul Tier 3 (timer systemd, de aprobat).
@@ -191,7 +191,7 @@ docs/arhitectura-monolit-modular.md.
 
 Sarcina din 2026-11-27, numita "faza 24" de om; in depozit vine dupa faza 26 (pornita din
 `faza-26-intrare-grupare`; numele livrabilelor pastrate: docs/pasi/pas-24.md,
-deploy/faza-24-apply.sh, deploy/faza-24-rollback.sh). Deciziile si alternativele: docs/pasi/pas-24.md.
+deploy/faza-24-apply.sh, deploy/faza-24-rollback.sh; din 2026-12-02 topite in deploy/install.sh). Deciziile si alternativele: docs/pasi/pas-24.md.
 
 Mecanismul (in stil Arcanna, cu ce avea SOC-ul in plus): intrare -> imbogatire -> decizie invatata ->
 post-decizie, pe pipeline-uri (config/pipelines.yml). Pentru fiecare caz, cascada Tier 1: faptele o

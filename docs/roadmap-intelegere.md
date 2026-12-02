@@ -1,3 +1,8 @@
+> STARE 2026-12-02: ISTORIC. Parcurgerea descrie laboratorul cu cinci gazde de la 2026-11-05. web-prod, benign-gen si
+> lab-sink au fost sterse pe 2026-11-26, deci comenzile care le ating nu mai merg; partea despre es-node-1 si despre drumul unei alerte
+> prin cod ramane valabila, cu doua diferente: modulele sunt acum in pachetul `elasticlab/` (README.md, "Arhitectura") si inaintea
+> Tier 1 sta cascada invatata (docs/pasi/pas-24.md).
+
 # Roadmap de intelegere: de la OpenStack la verdict
 
 Scop: sa parcurgi laboratorul in ordinea in care curg datele, de la masinile din OpenStack

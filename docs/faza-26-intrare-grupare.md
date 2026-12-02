@@ -1,3 +1,6 @@
+> STARE 2026-12-02: IMPLEMENTAT (elasticlab/intake/), oprit implicit (`SOC_PIPELINE=legacy`). Mapping-ul din
+> `deploy/es-node-1/faza26-setup.sh` citat mai jos il pune acum `deploy/install.sh admin`. Testul de incarcare si poarta NU au rulat.
+
 # Faza 26 — intrare fara pierderi si grupare
 
 Ramura `faza-26-intrare-grupare`, din `faza-25-timpul-alertei` (fef20dd). Corespunde fazei

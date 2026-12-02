@@ -21,7 +21,10 @@ if [ "$REPO" != "$(readlink -f "$SOC_LAB")" ]; then
         [ -e "$REPO/$d" ] || { [ -e "$SOC_LAB/$d" ] && ln -s "$SOC_LAB/$d" "$REPO/$d"; }
     done
 fi
-set -a; . "$SOC_LAB/soc.env"; set +a
+set -a
+# shellcheck disable=SC1091
+. "$SOC_LAB/soc.env"
+set +a
 # shellcheck disable=SC1091
 source "$SOC_LAB/env.sh" >/dev/null 2>&1
 mkdir -p results
@@ -30,7 +33,7 @@ COMMIT=$(git rev-parse --short HEAD)
 if [ "${1:-}" = "--verifica" ]; then
     "$PY" -c "import harness, hunt_path, fast_path, prompt_injection, prompts; print(\"importuri ok; prompt_set\", prompts.prompt_set(prompts.current()))"
     for s in scenarios_fast.yml scenarios.yml scenarios_validation.yml scenarios_injection.yml; do
-        [ -r "$s" ] && echo "ok $s" || { echo "LIPSESTE $s"; exit 2; }
+        if [ -r "$s" ]; then echo "ok $s"; else echo "LIPSESTE $s"; exit 2; fi
     done
     echo "cod: $REPO @ $COMMIT; date: $(readlink -f data 2>/dev/null || echo "LIPSESTE data/")"
     exit 0

@@ -6,6 +6,10 @@ alternativa respinsa langa fiecare. Nimic nu a rulat pe hosturi; tot ce cere dre
 `deploy/faza-24-checkout.sh` (pregatirea ~/lab) si `deploy/faza-24-apply.sh` (revenire:
 `deploy/faza-24-rollback.sh`).
 
+> STARE 2026-12-02: cele trei scripturi `deploy/faza-24-*.sh` citate in acest document au fost topite in
+> `deploy/install.sh` (pasii `admin`, `checkout`, `config`, `systemd`, `verify`, `rollback`; README.md, "Instalare").
+> Aplicarea NU s-a facut inca pe es-node-1. Constatarile despre starea productiei de mai jos raman valabile.
+
 ## Pe scurt
 
 ```

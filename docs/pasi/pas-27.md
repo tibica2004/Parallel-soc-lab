@@ -86,5 +86,5 @@ Comparatia e facuta cu documentatia publica docs.arcanna.ai, versiunea 1.96 (23 
 
 ## Aplicare
 
-Nimic de instalat. Dupa aplicarea fazei 24 (`deploy/faza-24-apply.sh`), interfata se porneste ca
-inainte (`python3 label_ui.py`); optional in mediu: `LABEL_UI_ADMINS`, `SOC_MINUTES_PER_CASE`.
+Nimic de instalat in plus. Dupa instalare (`deploy/install.sh`, README.md), interfata ruleaza ca serviciu
+(`soc-label-ui`) sau de mana (`python3 label_ui.py`); optional in mediu: `LABEL_UI_ADMINS`, `SOC_MINUTES_PER_CASE`.

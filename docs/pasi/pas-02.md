@@ -136,7 +136,7 @@ Plus fereastra = functia intreaga (nu +-12 linii).
    WordPress (urmarit de N-day watch), nu un patch local. API cazut -> totul la model.
 2. **Fereastra = functia** (sau 40 de linii inainte pentru cod in afara functiilor), max 160 linii;
    prompt v2 (v1 pastrat).
-3. **Modelul nu mai inchide nimic.** Experiment (experiments/static_v2_eval.py, fara scriere in ES):
+3. **Modelul nu mai inchide nimic.** Experiment (fara scriere in ES; iesirea: results/static-v2-eval-2026-11-02-0841.txt):
    cele 43 "open" din v1, re-triate cu v2 -> 28 open, 9 FP, 6 incerte. Dar toate 3 fals pozitivele
    verificate manual (setup-config.php:338, users.php:350, ajax-actions.php:3999) raman "adevarat
    pozitiv" cu incredere 90, chiar cu validarea vizibila in fragment. Concluzie: qwen3:14b nu e de

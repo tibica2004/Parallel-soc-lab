@@ -1,3 +1,5 @@
+> STARE 2026-12-02: BLOCAT. web-prod si lab-sink au fost sterse pe 2026-11-26; lista ramane pentru refacere (DE_FACUT.md, sectiunea 2).
+
 # Etapa 8 — lista Atomic Red Team (pregatita 2026-11-17, NIMIC RULAT)
 
 Inventar facut prin citire pe web-prod (`/opt/atomic-red-team/atomics`, 20 de directoare de tehnici), cu

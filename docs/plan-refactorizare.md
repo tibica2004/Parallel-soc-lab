@@ -1,3 +1,8 @@
+> STARE 2026-12-02: ISTORIC, INLOCUIT. S-au facut: structura de pachet, timpul alertei, contractele de mesaje, intrarea cu
+> grupare, scriitorul unic si magistrala in proces (fazele 24-27 din depozit; docs/arhitectura-monolit-modular.md). NU s-au facut si
+> nu mai sunt planificate: cozile si workerii pe RabbitMQ, lantul de audit, poarta de inferenta, agregatele pe entitate, scoaterea
+> fisierelor subtiri (DE_FACUT.md, sectiunea 5). Pastrat pentru ca fisierele de cod il citeaza.
+
 # Plan de refactorizare: de la orchestratorul serial la monolitul modular pe cozi
 
 Scris fara diacritice, ca restul documentatiei din depozit. Fiecare faza e o sarcina de sine

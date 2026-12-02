@@ -50,6 +50,7 @@
 # NEVERIFICAT pe o gazda reala de catre agenti (fara sudo si fara contul elastic): pasii admin si
 # config sunt acoperiti de tests/test_deploy_install.py pe un Elasticsearch/Kibana simulat.
 # =================================================================================================
+# shellcheck disable=SC2015  # `A && ok || bad`: ramura a doua e doar un mesaj; ok/bad nu esueaza
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
@@ -674,6 +675,7 @@ print(s[0]["state"] if s else "PENDING")' 2>/dev/null || echo PENDING)
   ok "snapshot $snap: SUCCESS"
   # Copia de proba are nume propriu; se sterge DOAR ea (inainte, daca a ramas de la o rulare intrerupta, si la final).
   adm DELETE "$ES/restored-verdicts-history"
+  # shellcheck disable=SC2016  # $1 e grupul din rename_pattern, pentru Elasticsearch
   adm POST "$ES/_snapshot/soc_local/$snap/_restore?wait_for_completion=true" '{
     "indices": "verdicts-history", "rename_pattern": "(.+)", "rename_replacement": "restored-$1",
     "include_global_state": false}'

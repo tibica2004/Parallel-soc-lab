@@ -396,3 +396,13 @@ def test_backup_pull_sare_cand_gazda_e_declarata_absenta(tmp_path):
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0 and "SARIT" in r.stderr
     assert not (tmp_path / "dest").exists()                  # nimic copiat, nimic creat
+
+
+def test_soc_env_example_fara_comentarii_la_sfarsit_de_linie():
+    """systemd (EnvironmentFile) nu cunoaste comentarii la sfarsitul liniei: `CHEIE=valoare  # text` ar
+    pune si textul in valoare (cheie API respinsa, URL stricat) dupa `cp soc.env.example soc.env`."""
+    import re
+    bad = [line for line in (REPO_ROOT / "soc.env.example").read_text().splitlines()
+           if re.match(r"^(# ?)?[A-Z][A-Z0-9_]*=.*\s#", line)]
+    assert bad == []
+    assert not re.search(r"^SHADOW_MODE=", (REPO_ROOT / "soc.env.example").read_text(), re.M)
