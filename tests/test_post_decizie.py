@@ -44,9 +44,11 @@ def test_api_oficial_kibana_nu_indexul_de_alerte(monkeypatch):
     class R:
         status_code = 200
     import requests
-    monkeypatch.setattr(requests, "post", lambda url, json, timeout, headers: sent.append((url, json, headers)) or R())
+    monkeypatch.setattr(requests, "post", lambda url, json, timeout, headers, allow_redirects:
+                        sent.append((url, json, headers, allow_redirects)) or R())
     t2 = KT.Tagger(url="http://kb:5601", api_key="k", space="soc")
     assert t2.tag(["A1"], "soc-decizie:pasul-4") is True
-    url, js, headers = sent[0]
+    url, js, headers, redirects = sent[0]
+    assert redirects is False                      # cheia nu urmeaza o redirectare spre alta adresa
     assert url.endswith("/s/soc/api/detection_engine/signals/tags") and headers["kbn-xsrf"]
     assert KT.Tagger(api_key="k").tag([], "soc-decizie:inchis") is False

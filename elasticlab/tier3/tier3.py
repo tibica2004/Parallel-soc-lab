@@ -690,12 +690,28 @@ def main() -> int:
             if not re.fullmatch(r"[0-9a-f]{64}", h):
                 print("--model-revenire: hash-ul are 64 de caractere hex")
                 return 1
-            print(json.dumps(L.rollback_cmd(pid, h), indent=1, default=str))
+            try:
+                print(json.dumps(L.rollback_cmd(pid, h), indent=1, default=str))
+            except Exception as e:  # noqa: BLE001 — refuz in clar (model necunoscut, hash, versiune, lacat)
+                print(f"--model-revenire refuzata: {type(e).__name__}: {e}")
+                return 1
             return 0
         if args.regresie_aur:
-            save("regresie-aur", L.regression_gold(write=args.scrie))
-            return 0
-        rep = L.run(write=args.scrie, train=not args.invatare_garda, only=args.pipeline)
+            rep = L.regression_gold(write=args.scrie)
+            save("regresie-aur", rep)
+            # O regresie care n-a putut rula deloc din cauza unei erori nu e "reusita" pentru systemd.
+            return 1 if any("error" in r for r in rep) else 0
+        if args.pipeline and not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", args.pipeline):
+            print("--pipeline: identificator invalid")
+            return 1
+        try:
+            rep = L.run(write=args.scrie, train=not args.invatare_garda, only=args.pipeline)
+        except Exception as e:  # noqa: BLE001 — fara cheie, configurare invalida, manifest stricat, lacat
+            print(f"invatare: {type(e).__name__}: {e}")
+            return 1
+        if args.pipeline and not rep:
+            print(f"--pipeline: {args.pipeline} nu exista in config/pipelines.yml")
+            return 1
         save("invatare-garda" if args.invatare_garda else "invatare", rep)
         return 1 if any("error" in r for r in rep) else 0
 

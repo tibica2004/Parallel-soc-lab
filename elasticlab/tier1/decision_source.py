@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from typing import Any, Protocol
 
 from elasticlab.contracts.learning import (ExternalSourceConfig, ModelDecision, ModelState,
@@ -65,22 +66,39 @@ class ExternalFieldSource:
         self.state = state
         self.values = {str(k).strip().lower(): v for k, v in cfg.values.items()}
 
+    def _confidence(self, alert: dict) -> int:
+        """Increderea din campul extern, 0..100. Campul e telemetrie scrisa de alt sistem: orice
+        nu e un numar finit si neambiguu da 0 (iar cu 0 cascada nu inchide).
+          - (0, 1)   fractie -> procente;
+          - [1, 100] procente; valoarea exacta 1 e tratata ca 1%, nu 100% (conservator: nu se
+                     stie pe ce scara scrie sursa, iar 100% ar permite o inchidere);
+          - bool, text nenumeric, NaN, infinit, negativ, peste 100 -> 0."""
+        if not self.cfg.confidence_field:
+            return 0
+        c = _g(alert, self.cfg.confidence_field)
+        if isinstance(c, list):
+            c = c[0] if c else None
+        if isinstance(c, bool) or c is None:
+            return 0
+        try:
+            c = float(c)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+        if not math.isfinite(c) or c < 0.0 or c > 100.0:
+            return 0
+        return int(math.floor(c * 100.0 + 1e-9)) if c < 1.0 else int(math.floor(c + 1e-9))
+
     def predict(self, values: dict[str, str], alert: dict) -> Prediction | None:
+        if not isinstance(alert, dict):
+            return None
         raw = _g(alert, self.cfg.decision_field)
         if isinstance(raw, list):
             raw = raw[0] if raw else None
         if raw is None:
             return None                       # campul lipseste: pasul 4
-        label = self.values.get(str(raw).strip().lower()[:64])
-        conf = 0
-        if self.cfg.confidence_field:
-            c = _g(alert, self.cfg.confidence_field)
-            try:
-                c = float(c[0] if isinstance(c, list) else c)
-                conf = int(round(c * 100 if 0.0 <= c <= 1.0 else c))
-            except (TypeError, ValueError):
-                conf = 0
-        conf = max(0, min(100, conf))
+        # Doar un text scurt se cauta in dictionarul fix; un obiect/numar/bool nu e o decizie.
+        label = self.values.get(raw.strip().lower()[:64]) if isinstance(raw, str) else None
+        conf = self._confidence(alert)
         if label == "benign":
             dec = ModelDecision.BENIGN
         elif label == "attack":

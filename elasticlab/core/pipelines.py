@@ -6,12 +6,13 @@ dubla); o configurare invalida ridica exceptie (cascada trece atunci la pasul 4,
 """
 from __future__ import annotations
 
+import ipaddress
 from pathlib import Path
 
 import yaml
 
 from elasticlab.contracts.learning import PipelineConfig, PipelinesConfig
-from elasticlab.core.decision_points import CATALOG
+from elasticlab.core.decision_points import CATALOG, FIXED_ZONES
 from elasticlab.paths import REPO_ROOT
 
 CONFIG_PATH = REPO_ROOT / "config" / "pipelines.yml"
@@ -21,6 +22,15 @@ def parse(data: dict) -> PipelinesConfig:
     cfg = PipelinesConfig.model_validate(data)
     seen: dict[str, str] = {}
     ids: set[str] = set()
+    zones: set[str] = set()
+    for z in cfg.network_zones:
+        # O zona cu numele unei zone fixe (private, public...) sau dubla ar face valoarea ambigua,
+        # iar un CIDR gresit ar fi sarit in liniste la fiecare alerta: configurarea se respinge.
+        if z.name in FIXED_ZONES or z.name in zones:
+            raise ValueError(f"zona de retea duplicata sau rezervata: {z.name}")
+        zones.add(z.name)
+        for c in z.cidrs:
+            ipaddress.ip_network(c, strict=False)
     for p in cfg.pipelines:
         if p.id in ids:
             raise ValueError(f"pipeline duplicat: {p.id}")

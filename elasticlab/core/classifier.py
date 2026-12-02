@@ -75,7 +75,8 @@ def artifact_hash(artifact: dict) -> str:
 
 
 def validate_artifact(artifact: dict) -> None:
-    """Forma minima, verificata la incarcare. Un artefact strain/stricat nu se foloseste (L6)."""
+    """Forma artefactului, verificata la incarcare si inainte de salvare. Un artefact strain sau
+    stricat nu se foloseste (L6): mai bine o eroare aici decat o predictie pe numaratori falsi."""
     if not isinstance(artifact, dict) or artifact.get("format") != ALGORITHM:
         raise ValueError("format de model necunoscut")
     for k in ("pipeline", "dp_version", "decision_points", "class_counts", "feature_counts",
@@ -84,6 +85,41 @@ def validate_artifact(artifact: dict) -> None:
             raise ValueError(f"camp lipsa in model: {k}")
     if list(artifact.get("classes") or []) != list(CLASSES):
         raise ValueError("clase neasteptate in model")
+    a = artifact["alpha"]
+    if isinstance(a, bool) or not isinstance(a, (int, float)) or not (0.0 < float(a) <= 100.0):
+        raise ValueError("alpha invalid in model")            # alpha <= 0 -> log(0) sau probabilitati negative
+    dps = artifact["decision_points"]
+    if not isinstance(dps, list) or not dps or not all(isinstance(d, str) for d in dps) \
+            or len(set(dps)) != len(dps):
+        raise ValueError("puncte de decizie invalide in model")
+    cc = artifact["class_counts"]
+    if not isinstance(cc, dict) or set(cc) != set(CLASSES) or not all(_count(cc[c]) for c in CLASSES):
+        raise ValueError("numaratori de clasa invalizi in model")
+    fc = artifact["feature_counts"]
+    if not isinstance(fc, dict) or set(fc) != set(dps):
+        raise ValueError("numaratori de valori invalizi in model")
+    for d in dps:
+        if not isinstance(fc[d], dict):
+            raise ValueError(f"numaratori invalizi pentru {d}")
+        for v, cell in fc[d].items():
+            if not isinstance(v, str) or not isinstance(cell, list) or len(cell) != len(CLASSES) \
+                    or not all(_count(x) for x in cell):
+                raise ValueError(f"numarator invalid pentru {d}")
+        for ci, c in enumerate(CLASSES):
+            if sum(cell[ci] for cell in fc[d].values()) != cc[c]:
+                raise ValueError(f"numaratorii lui {d} nu se aduna la clasa {c}")
+    lab = artifact["labeled"]
+    if not isinstance(lab, list) or len(lab) != sum(cc.values()):
+        raise ValueError("exemplele din model nu corespund numaratorilor")
+    for row in lab:
+        if not (isinstance(row, list) and len(row) == 3 and isinstance(row[0], str)
+                and isinstance(row[1], list) and len(row[1]) == len(dps) and row[2] in CLASSES):
+            raise ValueError("exemplu invalid in model")
+    Thresholds(**artifact["thresholds"])
+
+
+def _count(x) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool) and x >= 0
 
 
 def _log_lik(artifact: dict, d: str, v: str, ci: int) -> float:
@@ -116,7 +152,11 @@ def predict(artifact: dict, values: dict[str, str], model_hash: str | None = Non
                    for bid, r, lab in artifact["labeled"]), key=lambda t: (t[0], t[1]))
     neighbors = [Neighbor(bucket_id=b, distance=dd, label=lab) for dd, b, lab in dist[:MAX_NEIGHBORS]]
     nearest = dist[0][0] if dist else None
-    outlier = nearest is None or nearest > th.outlier_distance or unseen >= OUTLIER_UNSEEN
+    # Un model antrenat pe o singura clasa (sau pe nimic) nu are cu ce compara: Bayes naiv ar da
+    # atunci "benign" cu incredere mare doar din prior. Il tratam ca outlier: nu inchide niciodata.
+    degenerate = n_a <= 0 or n_b <= 0
+    outlier = (nearest is None or nearest > th.outlier_distance or unseen >= OUTLIER_UNSEEN
+               or degenerate)
 
     benign_conf = (1.0 - p_attack) * 100.0
     if benign_conf >= th.benign_close and not outlier:
