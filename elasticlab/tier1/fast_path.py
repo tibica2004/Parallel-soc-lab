@@ -38,7 +38,7 @@ from elasticlab.store.esread import ES, esql as _esql
 from elasticlab.core.facts import (
     GUIDES_DIR, SENSITIVE_CHILD, SENSITIVE_CMD, TEMP_DIRS, WEB_SVC_USERS,
 )
-from elasticlab.core.llm import NO_THINK, get_llm, parse_json_response
+from elasticlab.core.llm import NO_THINK, get_llm, observe_output, parse_json_response
 from elasticlab.contracts.schemas import MITRE_RE, ActionType, Classification, EntityType, Verdict, screen_action_target
 from elasticlab.core.tracing import record_llm
 
@@ -485,16 +485,27 @@ def node_l1_agent(state: FastState) -> dict:
             "l1": {k: res[k] for k in ("status", "tool_calls", "budget_hit", "rejected")}}
 
 
+_OUTPUT_KINDS = {"fast.pattern": "fast_pattern", "fast.verdict": "fast_verdict"}
+
+
 def _ask(system: str, payload: dict, fallback: dict, step: str = "fast") -> dict:
     t0 = time.monotonic()
     resp = llm_fast.invoke([SystemMessage(content=system),
                             HumanMessage(content=json.dumps(payload, default=str))])
     used = resp.usage_metadata.get("total_tokens", 0) if getattr(resp, "usage_metadata", None) else 0
     record_llm(step, used, int((time.monotonic() - t0) * 1000))
+    # Doar masuratoare (observe_output nu arunca si nu atinge raspunsul): iesirile care nu respecta
+    # formatul se numara per nivel; tratarea ramane cea de mai jos (parsare esuata -> rezerva).
+    kind = _OUTPUT_KINDS.get(step)
     try:
-        return parse_json_response(resp.content)
+        parsed = parse_json_response(resp.content)
     except ValueError:
+        if kind:
+            observe_output("fast", step, kind, None, resp.content)
         return fallback
+    if kind:
+        observe_output("fast", step, kind, parsed, resp.content)
+    return parsed
 
 
 def model_view(ctx: dict) -> dict:
