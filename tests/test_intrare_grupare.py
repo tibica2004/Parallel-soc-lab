@@ -393,6 +393,7 @@ def test_comutatorul_soc_pipeline(monkeypatch, value, ok):
     import sys
     import orchestrator
     monkeypatch.setenv("SOC_PIPELINE", value)
+    monkeypatch.setenv("ES_WRITER_API_KEY", "test")     # pornirea cere cheia de scriere (startup_problems)
     monkeypatch.setattr(orchestrator.notify, "notify_human", lambda *a, **k: False)
     monkeypatch.setattr(orchestrator.prompts, "verify", lambda: (True, [], "x"))
     monkeypatch.setattr(orchestrator, "run_positioned", lambda args: 0)

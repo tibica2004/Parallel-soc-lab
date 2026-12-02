@@ -21,6 +21,7 @@ import contextvars
 import json
 import os
 import threading
+import time
 import urllib.request
 import uuid
 from typing import Any, Callable
@@ -52,6 +53,22 @@ NARRATIVE = {
 
 class CaseTimeout(Exception):
     pass
+
+
+class Shutdown(BaseException):
+    """Oprire ceruta (SIGTERM). BaseException, nu Exception: garzile `except Exception` din jurul
+    unui caz NU au voie sa o transforme intr-un verdict "eroare de procesare"; urca pana in bucla
+    orchestratorului, care salveaza starea si iese. Cazul in lucru ramane nemarcat (se reia)."""
+
+
+# Setat de handler-ul de semnal al orchestratorului; nimeni altcineva nu il seteaza.
+STOP = threading.Event()
+_STOP_POLL_S = 0.25
+
+
+def check_stop() -> None:
+    if STOP.is_set():
+        raise Shutdown()
 
 
 def _g(d: dict, path: str):
@@ -124,7 +141,9 @@ def backlog_escalation() -> EscalationDecision:
 def run_with_timeout(fn: Callable[[], Any], timeout_s: float) -> Any:
     """Ruleaza fn intr-un fir separat; dupa timeout_s ridica CaseTimeout.
     Firul blocat nu poate fi oprit din Python — il lasam sa se termine singur
-    (e daemon, iar clientul LLM are oricum timeout propriu), rezultatul se ignora."""
+    (e daemon, iar clientul LLM are oricum timeout propriu), rezultatul se ignora.
+    Daca intre timp s-a cerut oprirea (STOP), asteptarea se abandoneaza cu Shutdown: un SIGTERM
+    nu asteapta pana la 600 s dupa un model (systemd ar trimite SIGKILL dupa 90 s)."""
     box: dict = {}
     ctx = contextvars.copy_context()   # urma cazului (tracing) trebuie sa ajunga si in fir
 
@@ -136,7 +155,16 @@ def run_with_timeout(fn: Callable[[], Any], timeout_s: float) -> Any:
 
     t = threading.Thread(target=target, daemon=True)
     t.start()
-    t.join(timeout_s)
+    deadline = time.monotonic() + timeout_s
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        t.join(min(left, _STOP_POLL_S))      # join iese imediat cand firul s-a terminat
+        if not t.is_alive():
+            break
+        if STOP.is_set():
+            raise Shutdown()
     if t.is_alive():
         raise CaseTimeout(f"depasit {timeout_s:.0f}s")
     if "error" in box:

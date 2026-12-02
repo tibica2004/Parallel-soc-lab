@@ -11,10 +11,21 @@ from typing import Any
 
 from elasticsearch import Elasticsearch
 
+
+def read_api_key() -> str:
+    """Cheia de citire din mediu. Lipsa ei opreste importul cu un mesaj care spune CE lipseste
+    (inainte: `KeyError: 'ES_API_KEY'` in mijlocul unui traceback de import)."""
+    key = os.environ.get("ES_READONLY_API_KEY") or os.environ.get("ES_API_KEY")
+    if not key:
+        raise RuntimeError("ES_API_KEY (sau ES_READONLY_API_KEY) lipseste din mediu: incarca soc.env "
+                           "(`source env.sh`; serviciul o ia din EnvironmentFile)")
+    return key
+
+
 ES = Elasticsearch(
     os.environ.get("ES_URL", "http://localhost:9200"),
     # rol: read pe logs-*, .alerts-*, baseline-*, asset-inventory, verdicts-history
-    api_key=os.environ.get("ES_READONLY_API_KEY") or os.environ["ES_API_KEY"],
+    api_key=read_api_key(),
     request_timeout=30,
 )
 

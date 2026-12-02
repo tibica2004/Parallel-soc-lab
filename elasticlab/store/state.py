@@ -28,12 +28,27 @@ LAG_SECONDS = 30          # marja pentru intarzierea de indexare
 DEFAULT_LOOKBACK_MIN = 15  # de unde pornim la prima rulare, daca nu exista pozitie
 
 
+class StateConfigError(RuntimeError):
+    """Configurare lipsa (nu o pana trecatoare): asteptarea nu o rezolva."""
+
+
+_CLIENT: tuple[str, str, Elasticsearch] | None = None
+
+
 def _writer() -> Elasticsearch:
+    """Clientul de scriere al pozitiei, construit O DATA (pe adresa + cheie). Inainte se construia
+    unul nou la fiecare apel (3-4 pe ciclu, niciodata inchise): conexiune noua de fiecare data si
+    pool-uri lasate in seama colectorului, saptamani la rand. Reincercarile sunt cele implicite
+    ale clientului (3, la erori de conexiune si 429/502/503/504); scrierile de aici au _id fix
+    (cursor, chei vazute), deci o reincercare nu dubleaza nimic."""
+    global _CLIENT
     key = os.environ.get("ES_WRITER_API_KEY")
     if not key:
-        raise RuntimeError("ES_WRITER_API_KEY lipseste — pozitia are nevoie de cheia de scriere")
-    return Elasticsearch(os.environ.get("ES_URL", "http://localhost:9200"),
-                         api_key=key, request_timeout=30)
+        raise StateConfigError("ES_WRITER_API_KEY lipseste — pozitia are nevoie de cheia de scriere")
+    url = os.environ.get("ES_URL", "http://localhost:9200")
+    if _CLIENT is None or _CLIENT[:2] != (url, key):
+        _CLIENT = (url, key, Elasticsearch(url, api_key=key, request_timeout=30, max_retries=3))
+    return _CLIENT[2]
 
 
 def load_cursor() -> datetime:
@@ -71,11 +86,16 @@ def window_end() -> datetime:
 
 
 def load_seen() -> list[tuple[str, float]]:
-    """Cheile salvate. Orice esec -> lista goala: reprocesarea e sigura,
-    sarirea peste un caz nu este."""
+    """Cheile salvate. Documentul lipseste (prima rulare) -> lista goala.
+
+    "Lipsa" nu e "eroare" (ca la load_cursor): un timeout sau un ES inca nepornit ridica exceptia
+    mai departe, iar orchestratorul asteapta la pornire (wait_for_state). Inainte, orice esec
+    intorcea lista goala; dupa un reboot (ES-ul din Docker porneste dupa serviciu) memoria de
+    deduplicare pornea goala si primul save_seen o SUPRASCRIA pe cea salvata: findings-urile si
+    cazurile din ultimele 24 h treceau iar prin model si prin notificari."""
     try:
         doc = _writer().get(index=STATE_IDX, id=SEEN_ID)["_source"]
-    except Exception:
+    except NotFoundError:
         return []
     out = []
     for e in doc.get("entries") or []:
