@@ -317,6 +317,8 @@ def test_config_pune_doar_ce_lipseste(lab):
     assert oct(lab.env_file.stat().st_mode & 0o777) == "0o600"
     assert (lab.tmp / "home" / "lab-backups" / "soc.env.pre-install").exists()
     assert list((lab.root / "elasticlab").glob("__pycache__/*.pyc"))
+    secret = env["LABEL_UI_SECRET"]                          # generat o data, lung, neafisat
+    assert len(secret) >= 32 and secret != "CHANGE_ME" and secret not in r.stdout + r.stderr
 
     # alegerea omului nu se rescrie, iar `on` nu e pus niciodata de script
     lab.env_file.write_text(lab.env_file.read_text().replace("T1_CASCADE=shadow", "T1_CASCADE=on"))

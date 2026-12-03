@@ -831,6 +831,14 @@ step_config() {
   set_default SOC_BUS inprocess
   set_default CASCADE_KILL_FILE "$KILL_FILE"
   set_default SOC_MODELS_DIR "$LAB/data/models"
+  # Cheia sesiunilor interfetei: fara ea, fiecare repornire a soc-label-ui delogheaza pe toata
+  # lumea. Generata o singura data (lipsa sau CHANGE_ME), direct in soc.env, NEAFISATA.
+  if has_env LABEL_UI_SECRET; then
+    note "LABEL_UI_SECRET exista in soc.env, neatins"
+  else
+    "$PY" -c 'import secrets; print(secrets.token_urlsafe(48))' | set_env LABEL_UI_SECRET
+    ok "LABEL_UI_SECRET generat (64 de caractere, neafisat); intra in vigoare la repornirea soc-label-ui"
+  fi
   local k missing=()
   for k in "${REQUIRED_KEYS[@]}"; do has_env "$k" || missing+=("$k"); done
   if [ ${#missing[@]} -gt 0 ]; then
