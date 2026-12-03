@@ -384,13 +384,29 @@ def fetch_alerts(es, doc_ids: list[str]) -> dict[str, dict]:
     return out
 
 
+# soc-incidents tine si alte documente (integrity_alert la fiecare minut, hunt_request, patch_request,
+# draft_rule), toate cu camp `type`. Incidentele Tier 3 n-au `type` si au `chain_ids`. Fara filtru,
+# primele 1000 de documente oarecare (2026-12-03: 13691 in index, 136 incidente) nu cuprindeau
+# incidentele, iar scrierea incerca sa le CREEZE din nou -> 409 la fiecare rulare, niciun incident
+# actualizat.
+EXISTING_MAX = 10000
+EXISTING_QUERY = {"bool": {"filter": [{"exists": {"field": "chain_ids"}}],
+                           "must_not": [{"exists": {"field": "type"}}]}}
+
+
 def fetch_existing(es) -> list[dict]:
-    """Incidentele deja scrise. Indexul lipsa sau fara drepturi -> lista goala
-    (in dry-run nu e o problema; la scriere, eroarea apare acolo)."""
+    """Incidentele deja scrise (doar ele, nu celelalte documente din index). Indexul lipsa sau fara
+    drepturi -> lista goala (in dry-run nu e o problema; la scriere, eroarea apare acolo). Peste
+    EXISTING_MAX incidente se scrie un avertisment: cele necitite nu se mai actualizeaza."""
     try:
-        r = es.search(index=INCIDENTS_IDX, size=1000, query={"match_all": {}}, seq_no_primary_term=True)
+        r = es.search(index=INCIDENTS_IDX, size=EXISTING_MAX, query=EXISTING_QUERY,
+                      seq_no_primary_term=True, track_total_hits=True)
     except Exception:
         return []
+    total = ((r.get("hits") or {}).get("total") or {}).get("value")
+    if isinstance(total, int) and total > len(r["hits"]["hits"]):
+        print(f"  [incidente] AVERTISMENT: {total} incidente in index, citite {len(r['hits']['hits'])}",
+              flush=True)
     # _seq_no/_primary_term: scrierea foloseste controlul de concurenta, ca un
     # incident inchis de om intre citire si scriere sa nu fie suprascris
     return [{**h["_source"], "_seq_no": h["_seq_no"], "_primary_term": h["_primary_term"]}
