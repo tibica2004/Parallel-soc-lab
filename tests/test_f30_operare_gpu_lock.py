@@ -15,7 +15,11 @@ import pytest
 
 from elasticlab.core import llm, tracing
 
-CTX = mp.get_context("fork")
+# forkserver, nu fork: procesul pytest are fire (serverele HTTP ale altor teste); un fork dintr-un
+# proces cu fire poate ingheta copilul (Python 3.12+ avertizeaza). Serverul porneste o data, cu
+# modulul deja importat.
+CTX = mp.get_context("forkserver")
+CTX.set_forkserver_preload(["elasticlab.core.llm"])
 
 
 def _hold(path, slots, hold_s, started, log_q, name):
@@ -42,10 +46,10 @@ def _overlaps(rows):
 
 def _run(path, slots, n, hold_s=0.25):
     q = CTX.Queue()
-    ps = []
+    ps, evs = [], []
     for i in range(n):
-        ev = CTX.Event()
-        p = CTX.Process(target=_hold, args=(path, slots, hold_s, ev, q, f"p{i}"))
+        evs.append(CTX.Event())            # tinut in viata pana pornesc copiii (semaforul cu nume)
+        p = CTX.Process(target=_hold, args=(path, slots, hold_s, evs[-1], q, f"p{i}"))
         p.start()
         ps.append(p)
     rows = [q.get(timeout=20) for _ in ps]
