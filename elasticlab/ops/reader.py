@@ -8,7 +8,7 @@ Nicio valoare din telemetrie nu intra intr-o comanda: comanda e membrul enumerar
 altceva (R6/R7). Esecul (timeout, cheie lipsa, DENIED) ridica ReaderError: apelantul il
 trateaza ca esec de verificare (R9), nu ca „totul e bine”.
 
-Mediu: SOC_READER_TARGET (implicit soc-reader@192.168.10.138), SOC_READER_KEY (implicit
+Mediu: SOC_READER_TARGET (implicit din config/targets.yml, faza 30; altfel soc-reader@192.168.10.138), SOC_READER_KEY (implicit
 ~/.ssh/soc-reader). Cheia hostului web-prod trebuie sa fie deja in known_hosts
 (StrictHostKeyChecking=yes: nu acceptam o cheie noua tacut).
 """
