@@ -16,6 +16,8 @@
 #                logurilor, depozitul si politica de snapshot, dashboard-urile Kibana). Optional.
 #   checkout     fara sudo, DINTR-UN ALT worktree: aduce checkout-ul de productie ($LAB, implicit
 #                ~/lab) pe commitul acestui worktree, cu copie de siguranta (patch + stash).
+#                Oprit la jumatate? Se reia cu aceeasi comanda (copia si stash-ul primei rulari,
+#                notate in $BKDIR/checkout-in-curs.txt pana la capat).
 #                    LAB=~/lab bash ~/lab-final/deploy/install.sh checkout [COMMIT]
 #   config       (b) fara sudo, fara contul elastic: setarile lipsa din soc.env (T1_CASCADE=shadow
 #                daca lipseste; niciodata `on`), directoarele data/, bytecode precompilat.
@@ -811,7 +813,8 @@ print(s[0]["state"] if s else "PENDING")' 2>/dev/null || echo PENDING)
 # checkout — aduce checkout-ul de productie pe commitul acestui worktree (fara sudo)
 # =================================================================================================
 step_checkout() {
-  local target head_now ref_now dirty back stash="" bk moved=0 f
+  local target head_now ref_now dirty back stash="" bk moved=0 f s sfx
+  local pending="$BKDIR/checkout-in-curs.txt" prev="" p_head p_ref p_target
   say "checkout. Tinta"
   [ "$ROOT" != "$LAB" ] || die "ruleaza pasul din ALT worktree decat productia: LAB=~/lab bash <worktree>/deploy/install.sh checkout"
   git -C "$LAB" rev-parse --git-dir >/dev/null 2>&1 || die "$LAB nu e un depozit git"
@@ -822,8 +825,23 @@ step_checkout() {
   ref_now=$(git -C "$LAB" symbolic-ref -q --short HEAD || echo "(detasat)")
   dirty=$(git -C "$LAB" status --porcelain --untracked-files=no)
   back="$ref_now"; [ "$back" != "(detasat)" ] || back="$head_now"
+  # Faza 30: o rulare oprita la jumatate (dupa stash sau dupa checkout) lasa notat directorul ei de
+  # copii; reluarea il refoloseste, deci starea de dinainte (ramura, commitul, stash-ul) nu se pierde.
+  if [ -s "$pending" ]; then
+    prev=$(head -1 "$pending")
+    [ -f "$prev/HEAD.txt" ] || die "$pending arata spre '$prev', fara HEAD.txt: verifica de mana, apoi sterge $pending"
+    p_head=$(sed -n 's/^head=//p' "$prev/HEAD.txt" | head -1)
+    p_ref=$(sed -n 's/^ref=//p' "$prev/HEAD.txt" | head -1)
+    p_target=$(sed -n 's/^target=//p' "$prev/HEAD.txt" | head -1)
+    case "$head_now" in
+      "$p_head"|"$p_target"|"$target") ;;
+      *) die "reluare: $LAB e pe $head_now, nici starea de dinainte ($p_head), nici tinta; daca ai revenit de mana, sterge $pending" ;;
+    esac
+    back="$p_ref"; [ "$back" != "(detasat)" ] || back="$p_head"
+    note "RELUARE a checkout-ului oprit la jumatate: copia $prev (dinainte: $p_head $p_ref)"
+  fi
   ok "tinta: $target; acum: $head_now $ref_now"
-  if [ "$head_now" = "$target" ] && [ -z "$dirty" ]; then
+  if [ "$head_now" = "$target" ] && [ -z "$dirty" ] && [ -z "$prev" ]; then
     ok "$LAB e deja pe commitul tinta, curat: nimic de facut"
     return 0
   fi
@@ -835,24 +853,36 @@ step_checkout() {
   ok "mapping-urile exista; orchestratorul ramane pornit pe codul vechi pana la pasul systemd"
 
   say "checkout 1/5. Copia de siguranta"
-  bk="$BKDIR/checkout-$(date +%Y%m%d-%H%M%S)"
-  install -d -m 700 "$BKDIR" "$bk"
-  { echo "head=$head_now"; echo "ref=$ref_now"; echo "target=$target"; } > "$bk/HEAD.txt"
-  git -C "$LAB" diff --binary > "$bk/modificari-locale.patch"
-  git -C "$LAB" status --porcelain > "$bk/status.txt"
-  install -m 600 "$ENVF" "$bk/soc.env"
-  install -d -m 700 "$bk/systemd"
-  cp -a "$SYSTEMD_DIR"/soc-*.service "$SYSTEMD_DIR"/soc-*.timer "$bk/systemd/" 2>/dev/null || true
-  ok "copie: $bk (patch: $(wc -l < "$bk/modificari-locale.patch") linii)"
+  if [ -n "$prev" ]; then
+    # aceeasi copie: HEAD.txt, soc.env si unitatile raman cele de dinainte de prima rulare
+    bk="$prev"; sfx="-reluare-$(date +%Y%m%d-%H%M%S)"
+    echo "reluare=$(date +%F_%H%M%S) head_acum=$head_now tinta=$target" >> "$bk/HEAD.txt"
+  else
+    bk="$BKDIR/checkout-$(date +%Y%m%d-%H%M%S)"; sfx=""
+    install -d -m 700 "$BKDIR" "$bk"
+    { echo "head=$head_now"; echo "ref=$ref_now"; echo "target=$target"; } > "$bk/HEAD.txt"
+    install -m 600 "$ENVF" "$bk/soc.env"
+    install -d -m 700 "$bk/systemd"
+    cp -a "$SYSTEMD_DIR"/soc-*.service "$SYSTEMD_DIR"/soc-*.timer "$bk/systemd/" 2>/dev/null || true
+    printf '%s\n' "$bk" > "$pending"          # sters doar la capatul pasului (5/5 reusit)
+  fi
+  git -C "$LAB" diff --binary > "$bk/modificari-locale$sfx.patch"
+  git -C "$LAB" status --porcelain > "$bk/status$sfx.txt"
+  ok "copie: $bk (patch: $(wc -l < "$bk/modificari-locale$sfx.patch") linii)"
 
   say "checkout 2/5. Modificarile locale (git stash)"
   if [ -n "$dirty" ]; then
-    git -C "$LAB" stash push -m "install-checkout $(date +%F_%H%M): modificari locale din productie (patch: $bk/modificari-locale.patch)"
-    git -C "$LAB" rev-parse 'stash@{0}' > "$bk/stash.txt"
-    stash=$(cat "$bk/stash.txt")
-    ok "stash: $stash"
+    git -C "$LAB" stash push -m "install-checkout $(date +%F_%H%M): modificari locale din productie (patch: $bk/modificari-locale$sfx.patch)"
+    git -C "$LAB" rev-parse 'stash@{0}' >> "$bk/stash.txt"     # >>: o reluare nu pierde stash-ul primei rulari
+    ok "stash: $(tail -1 "$bk/stash.txt")"
   else
     ok "fara modificari locale pe fisierele urmarite"
+  fi
+  if [ -s "$bk/stash.txt" ]; then
+    while IFS= read -r s; do
+      [ -z "$s" ] || stash="$stash && git -C $LAB stash apply $s"
+    done < "$bk/stash.txt"
+    note "stash-uri notate in $bk/stash.txt: $(tr '\n' ' ' < "$bk/stash.txt")"
   fi
 
   say "checkout 3/5. Fisierele neurmarite care ar bloca checkout-ul"
@@ -883,6 +913,7 @@ import orchestrator, elasticlab.apps.orchestrator as m
 assert orchestrator is m, "fisierul subtire nu da modulul din pachet"' ) || die "import orchestrator esuat pe codul nou"
   ok "import orchestrator -> elasticlab.apps.orchestrator"
   ( cd "$LAB" && "$PY" -m compileall -q elasticlab ./*.py >/dev/null ) && ok "bytecode precompilat"
+  rm -f "$pending"
   cat <<EOT
 
 Gata. Copia de siguranta: $bk
@@ -890,7 +921,7 @@ Gata. Copia de siguranta: $bk
                     cd $LAB && bash deploy/install.sh systemd       (OMUL, cu sudo)
    Procesul orchestratorului inca ruleaza codul vechi incarcat in memorie; reporneste-l curand.
    Inapoi la codul vechi:
-       git -C $LAB checkout $back${stash:+ && git -C $LAB stash apply $stash}
+       git -C $LAB checkout $back$stash
        sudo systemctl restart soc-orchestrator     # doar daca a apucat sa reporneasca pe codul nou
 EOT
 }
