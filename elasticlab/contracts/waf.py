@@ -196,12 +196,18 @@ class WafApplyResult(BaseModel):
 
     schema_version: Literal[1] = WAF_SCHEMA_VERSION
     target: str = Field(pattern=TARGET_RE)
-    serial: int = Field(ge=1)
+    # faza 29 (waf-livrare): 0 = serial necunoscut (pachet necitibil, respins inainte de schema).
+    serial: int = Field(ge=0)
     bundle_sha256: str = Field(pattern=SHA256_RE)
+    # faza 29 (waf-livrare): + rejected_invalid (schema / directive / id-uri / actiuni nepermise),
+    # rejected_serial (serial <= ultimul aplicat, alt continut), rejected_target (pachet pentru alta tinta).
     outcome: Literal["applied", "unchanged", "rejected_hash", "configtest_failed",
-                     "reload_failed_rolled_back", "kill_switch"]
+                     "reload_failed_rolled_back", "kill_switch",
+                     "rejected_invalid", "rejected_serial", "rejected_target"]
     at: datetime
     rules_count: int = Field(ge=0)
+    # faza 29 (waf-livrare): motivul scurt, scris de scriptul tintei (cod, nu text din telemetrie).
+    detail: str | None = Field(default=None, max_length=300)
 
     _u = field_validator("at", mode="after")(lambda v: _utc(v))
 
