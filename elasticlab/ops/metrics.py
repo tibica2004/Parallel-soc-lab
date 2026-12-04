@@ -395,14 +395,22 @@ def _fetch(es, index: str, since: datetime, fields: list[str]) -> list[dict]:
 CASES_FIELDS = ["case_id", "severity", "opened_at", "updated_at", "closed_at", "closed_by", "state"]
 
 
+_CASES_CLIENT = None
+
+
 def _cases_client():
     """soc-cases se citeste cu cheia de citire larga (ES_READER_API_KEY are soc-cases din
-    `deploy/install.sh admin`); cheia de writer a metricilor nu il vede. Fara cheie: None."""
+    `deploy/install.sh admin`); cheia de writer a metricilor nu il vede. Fara cheie: None.
+    Un singur client pe proces (orchestratorul cere instantaneul la cateva cicluri, luni la rand)."""
+    global _CASES_CLIENT
     key = os.environ.get("ES_READER_API_KEY")
     if not key:
         return None
-    from elasticsearch import Elasticsearch
-    return Elasticsearch(os.environ.get("ES_URL", "http://localhost:9200"), api_key=key, request_timeout=60)
+    if _CASES_CLIENT is None:
+        from elasticsearch import Elasticsearch
+        _CASES_CLIENT = Elasticsearch(os.environ.get("ES_URL", "http://localhost:9200"), api_key=key,
+                                      request_timeout=60)
+    return _CASES_CLIENT
 
 
 def fetch_cases(es, since: datetime) -> list[dict] | None:
