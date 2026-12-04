@@ -82,6 +82,29 @@ Dependente de stiut (nu incalca nimic azi, dar se strang mai tarziu):
 Subiectele magistralei: `cascada.decizie` (Tier 1 -> grupuri, post-decizie), `tier2.caz` (Tier 1 ->
 Tier 2), `tier2.rezumat` (Tier 2 -> pagina grupului), `feedback.grup`, `model.tranzitie`.
 
+## Faza 29 (autonomie, WAF, LLM fiabil, trei decizii): module noi
+
+| Modul | Rol | Interfata publica |
+|---|---|---|
+| `contracts.autonomy` | formele autonomiei castigate (extra=forbid) | `AutonomyKind` (auto_close, waf_enforce), `AutonomyMode`, `AutonomyDecision`, `AutonomyOutcome`, `EarnedEvidence`, `AutonomyAuditRecord` |
+| `contracts.waf` | catalogul inchis de sabloane WAF, regula, pachetul, rezultatul tintei; refuza IP-urile private / protejate | `WafTemplate`, `WafState`, `WafParams`, `WafRule`, `WafBundle`, `WafApplyResult` |
+| `core.autonomy` | decizia comuna, pura: off > fisier de oprire > umbra globala > umbra actiunii > criteriu (Wilson >= 0.95, >= 50 etichete, pragurile din `core.executor`) | `decide`, `earned`, `mode_from_env`, `close_path`, `drop_precision` (prin `core.feedback_stats.class_precision`) |
+| `core.deferral` | coada de amanare cat modelul e cazut (soc-state `orchestrator-deferred`), termenul din severitate | `DeferredQueue`, `DeferredEntry`, `deadline_for`, `enabled`, `cycle_budget_s` |
+| `core.envcfg` | variabilele numerice din mediu fara exceptie la import (invalid -> implicit + problema) | `env_int`, `env_float`, `env_choice`, `problems` |
+| `ops.kibana_close` | inchiderea / redeschiderea alertelor in Kibana, carligul din orchestrator, rollback-ul | `KibanaCloser`, `AutoCloser`, `rollback`, `reopen_after_human_label` |
+| `ops.targets` | incarcatorul `config/targets.yml` (Pydantic), difuzarea "all", never_block | `Target`, `TargetsConfig`, `load`, `expand`, `never_block_for`, CLI `never-block` |
+| `ops.waf_conf` | functii pure: lista alba a textului ModSecurity (copiata identic in `soc-waf-apply`), retrogradarea la `pass,log`, compunerea | `validate_conf`, `downgrade`, `join_rules` |
+| `ops.waf_push` | livrarea per tinta: pachet, serial, sha, SSH cu comanda fortata, audit, metrici, canarul | `run`, `run_canary`, `main` (`--plan`, `--canar`) |
+| `tier3.waf` | faptele web din alerte, propunerile (dedup, plafoane, refuzuri), id-urile, loviturile, ciclul de viata | `run`, `human_action` |
+| `tier3.waf_render` | randatorul determinist al sabloanelor (singurul `@rx` e o constanta din cod) | `render`, `sha256`, `bundle_text` |
+| `tier3.waf_autonomy` | adaptorul WAF spre `core.autonomy` (`WAF_EARNED_MIN_*` -> `AUTONOMY_WAF_ENFORCE_MIN_*`) | `gate` |
+| `store.waf_rules` | citirea `soc-waf-rules` (scrierea e in `store.writer`, conditionata) | `load`, `list_rules`, `active_for_target`, `max_rule_id` |
+| `apps.waf_ui` | pagina `/waf` (inregistrata din `label_ui` cu o linie) | `register` |
+| `apps.label_ui_approvals` | pagina `/approvals` (coada de aprobare a voturilor) | `register` |
+
+`core/llm.py` (existent) are acum lantul per rol (rezerva locala), intrerupatorul de circuit si poarta
+de concurenta. Contractele `.importlinter` raman 8, toate respectate.
+
 ## Fluxul pe `SOC_PIPELINE=intake` (faza 26, un singur proces)
 
 ```mermaid

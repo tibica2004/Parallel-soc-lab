@@ -304,27 +304,32 @@ documentul ciclului se scrie cu campurile noi.
 
 ### Gasit si NEREPARAT
 
-- **Verdict dublat cand cade scrierea auditului.** `persist` scrie verdictul, apoi auditul. Daca
+> Actualizare 2026-12-04: cinci puncte de mai jos si cursorul fara control de concurenta (din "Riscuri
+> ramase") sunt reparate in faza 29, fiecare cu test (`docs/pasi/pas-29-llm-fiabil.md`, sectiunea 2.5).
+> Raman nereparate: cazul nescris intr-o perioada linistita, rularea orara fara grupuri de validare,
+> `install.sh checkout` reluat la jumatate, ajutoarele de timp ISO.
+
+- **Verdict dublat cand cade scrierea auditului.** **[REPARAT in faza 29, `docs/pasi/pas-29-llm-fiabil.md` 2.5]** (`_id` determinist per caz). `persist` scrie verdictul, apoi auditul. Daca
   auditul cade, cazul se reia si `verdicts-history` ramane cu un document in plus pentru el (fara
   audit pereche). Garantia e "cel putin o data", nu "exact o data"; testul
   `test_scrierea_auditului_cade_o_data_cel_putin_o_data_nu_cel_mult` o fixeaza ca limita cunoscuta.
   Repararea cere identificatori deterministi pe verdict si audit (schimbare de schema).
-- **SIGTERM in timpul investigatiei Tier 2**: verdictul Tier 1 e deja scris cu
+- **SIGTERM in timpul investigatiei Tier 2** **[REPARAT in faza 29, `docs/pasi/pas-29-llm-fiabil.md` 2.5]** (Tier 1 scrie `queued`; `investigated` doar dupa Tier 2): verdictul Tier 1 e deja scris cu
   `tier2="investigated"`, desi investigatia nu s-a terminat. Cazul ramane escaladat la om (nimic nu
   se inchide), dar auditul spune ca Tier 2 l-a investigat.
 - **Un caz al carui verdict minim nu se scrie, singur intr-o perioada linistita**, tine cursorul pana
   apare alt caz care se scrie (omul e paginat dupa 3 cicluri). Alertele noi se judeca in continuare.
-- **Interfata asteapta fara limita lacatul de model din proces** cat ruleaza o antrenare ceruta din
+- **Interfata asteapta fara limita lacatul de model din proces** **[REPARAT in faza 29, `docs/pasi/pas-29-llm-fiabil.md` 2.5]** (`model_lock_bounded`) cat ruleaza o antrenare ceruta din
   interfata (votul care retrogradeaza); nu e blocaj reciproc, dar cererea sta pana se termina.
 - **Rularea orara fara grupuri de validare nevazute** (sau cu antrenarea sarita) are tot
   `shadow_validation_now=None`: poarta cade pe validarea de la antrenare. Raman minimele de cazuri,
   cele 7 zile si 100 de decizii in umbra si regresia pe setul de aur.
-- **Variabilele numerice din mediu se citesc la import** (`int(os.environ.get(...))`): o valoare
+- **Variabilele numerice din mediu se citesc la import** **[REPARAT in faza 29, `docs/pasi/pas-29-llm-fiabil.md` 2.5]** (`core/envcfg.py`) (`int(os.environ.get(...))`): o valoare
   gresita opreste serviciul la pornire cu o urma de stiva, nu cu un mesaj; unitatea reporneste in
   bucla pana e corectata (cu pagina de la `OnFailure`).
 - **`install.sh checkout` reluat dupa o oprire la jumatate**: stash-ul facut de prima rulare e notat
   doar in primul director de copii de siguranta.
-- **`soc-exposure.service`** are inca `ExecStart=-...`: esecul lui nu se vede si nu e in
+- **`soc-exposure.service`** **[REPARAT in faza 29, `docs/pasi/pas-29-llm-fiabil.md` 2.5]** avea `ExecStart=-...`: esecul lui nu se vede si nu e in
   `ABSENCE_TIMER_UNITS`.
 - **Ajutoarele de timp ISO** (`_ts` / `_when` / `_parse_ts`, vreo 15) nu au fost contopite: au
   contracte diferite (ridica / None / float) si mutarea lor nu repara niciun defect.
@@ -378,5 +383,6 @@ citite de aici; daca `soc-metrics` are `ages_min` cu mapping strict, cheile noi 
   autentificare (200 000 fata de 600 000 de iteratii): un nume cu intrare veche se poate deosebi de
   unul inexistent prin masurarea timpului, pana cand intrarea e regenerata;
 - `soc-state` (cursorul) se scrie in continuare fara control de concurenta: o singura instanta de
-  orchestrator (scris acum explicit in `store/state.py`);
+  orchestrator (scris acum explicit in `store/state.py`); **[REPARAT in faza 29, `docs/pasi/pas-29-llm-fiabil.md` 2.5]** (`if_seq_no`; conflictul pagineaza omul)
 - criteriul c5 din `ops/readiness.py` nu numara noile alerte `orchestrator_failing` (nemodificat).
+  **[REPARAT in faza 29]** (c5 numara si `orchestrator_failing`, `orchestrator_degraded`)

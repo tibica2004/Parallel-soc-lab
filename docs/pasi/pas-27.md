@@ -57,6 +57,12 @@ Comparatia e facuta cu documentatia publica docs.arcanna.ai, versiunea 1.96 (23 
 
 ## Ce NU s-a adus, si de ce (decizia omului)
 
+> **Nota 2026-12-04 (faza 29).** Omul a revenit asupra a trei puncte de mai jos: trei decizii
+> (Escalate / Drop / Investigate), aprobarea feedback-ului si post-decizia care inchide alerta in
+> Kibana au fost aduse in faza 29, in spatele unor comutatoare cu implicit off (`FEEDBACK_APPROVAL`,
+> `AUTONOMY_AUTO_CLOSE`) si cu poarta datorata. Vezi `docs/pasi/pas-29.md`,
+> `pas-29-etichete.md` si `pas-29-autoinchidere.md`. Restul listei ramane valabil.
+
 - **Trei decizii (Escalate / Drop / Investigate) si etichete definite de om.** Aici sunt doua
   (attack / benign), iar L2-L4, clasificatorul si controlorul sunt scrise pe ele. A treia clasa
   schimba calea de verdict -> cere poarta.

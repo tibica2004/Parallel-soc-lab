@@ -249,3 +249,23 @@ Stare 2026-12-02: cod si teste pe ramura (2145 de teste trecute, 2 sarite; impor
 neschimbat 23664c93b9cd; shellcheck nerulat local). NIMIC verificat pe es-node-1: fara sudo, fara contul
 elastic, fara ssh; ciclul capat la capat a rulat doar pe un Elasticsearch fals. Portile cu atacuri reale
 raman datorate (web-prod lipseste).
+
+## Faza 29 — autonomia castigata, WAF, LLM local fiabil, trei decizii (`faza-29-integrare`)
+
+Pornita din `faza-29-baza` (2026-12-04), la cererea omului: sistemul "cat mai autonom, ca Arcanna",
+LLM doar local. Cinci parti, fiecare pe ramura ei, integrate in `faza-29-integrare`: (1) etichetele
+Escalate / Drop / Investigate si aprobarea feedback-ului (`FEEDBACK_APPROVAL`, pagina /approvals; anuleaza
+partial "Ce NU s-a adus" din pas-27); (2) cadrul comun "autonomie castigata" (`core/autonomy.py`: flag
+off/shadow/on, SHADOW_MODE=false, limita Wilson >= 0.95 pe >= 50 etichete umane, fisier de oprire) si
+inchiderea automata in Kibana a benignului clar, cu rollback automat; (3) generarea regulilor WAF din
+catalogul inchis de sabloane (`soc-waf-rules`, `tier3.py --waf`, pagina /waf, ciclul propus -> umbra ->
+blocare); (4) livrarea lor pe tinte (`soc-waf-push`, `config/targets.yml`, `soc-waf-apply` cu comanda
+fortata, onboarding Srv-Web1); (5) LLM fiabil: diagnosticul incidentului din 2026-12-02 (bucla TabError,
+nu modelul), rezerva locala optionala care nu inchide, circuit, poarta spre GPU, amanarea cazurilor
+obisnuite cat modelul e cazut, si cele sase defecte din pas-28 reparate. Toate comutatoarele noi sunt
+implicit off; ExecStart-urile raman cu SHADOW_MODE=true. Detalii, lista de activare si riscuri:
+docs/pasi/pas-29.md si docs/pasi/pas-29-*.md.
+
+Stare 2026-12-04: cod si teste pe ramura (2759 de teste trecute, 1 sarit; import-linter 8/8; prompt_set
+neschimbat 23664c93b9cd). NIMIC aplicat pe hosturi (productia ruleaza faza 28, main @ ac2ff41). Poarta
+DATORATA: nu poate rula pana nu exista o tinta integrata.
