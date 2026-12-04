@@ -110,7 +110,7 @@ def test_votul_scrie_doar_in_grup_cu_om_autentificat_si_fara_ground_truth(client
     client.post(f"/b/{B1}/label", data={"label": "attack", "csrf": csrf, "notes": "vazut in Kibana"})
     doc = es.docs[B1]
     assert doc["votes"][-1]["user"] == "operator" and doc["votes"][-1]["label_source"] == "human"
-    assert doc["consensus"] == "attack" and doc["votes_attack"] == 1
+    assert doc["consensus"] == "escalate" and doc["votes_attack"] == 1      # faza 29: decizia
     assert "ground_truth" not in doc                                  # L2: grupul nu e verdict
     assert all(w[0] == B1 for w in es.writes)
 
@@ -130,7 +130,7 @@ def test_etichetare_in_bloc(client, es):
     csrf = login(client)
     r = client.post("/buckets/label", data={"bucket_ids": [B1, B2], "label": "benign", "csrf": csrf})
     assert r.status_code == 303
-    assert es.docs[B1]["consensus"] == es.docs[B2]["consensus"] == "benign"
+    assert es.docs[B1]["consensus"] == es.docs[B2]["consensus"] == "drop"     # faza 29: decizia
     assert es.docs[B3]["consensus"] == "none"
 
 
@@ -145,7 +145,7 @@ def test_mai_multi_oameni_vot_majoritar_egalitatea_nedecisa(es, demotions):
     assert es.docs[B1]["consensus"] == "tie"
     assert {v["user"] for v in es.docs[B1]["votes"]} == {"ana", "dan"}
     a.post(f"/b/{B1}/label", data={"label": "benign", "csrf": ca})   # ana se razgandeste
-    assert es.docs[B1]["consensus"] == "benign" and es.docs[B1]["votes_benign"] == 2
+    assert es.docs[B1]["consensus"] == "drop" and es.docs[B1]["votes_benign"] == 2     # faza 29
 
 
 def test_atac_pe_grup_cere_retrogradarea_imediata(client, es, demotions):
@@ -153,7 +153,7 @@ def test_atac_pe_grup_cere_retrogradarea_imediata(client, es, demotions):
     client.post(f"/b/{B1}/label", data={"label": "benign", "csrf": csrf})
     assert demotions == []
     client.post(f"/b/{B1}/label", data={"label": "attack", "csrf": csrf})
-    assert demotions == [("executie_web", B1, "attack")]
+    assert demotions == [("executie_web", B1, "escalate")]     # faza 29: eticheta veche -> decizia
 
 
 def test_api_cere_token_si_voteaza_in_numele_lui(client, es):

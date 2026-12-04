@@ -371,7 +371,7 @@ def test_sesiunea_intreaga_a_analistului(tmp_path, mode):
     # vot pe grupul nedecis -> redirect spre urmatorul din coada
     r = post(f"/b/{B3}/label", {"label": "benign", "notes": "mentenanta", "csrf": csrf})
     votes = es.buckets[B3]["votes"]
-    assert [v["label"] for v in votes] == ["benign"]
+    assert [v["label"] for v in votes] == ["drop"]          # faza 29: formularul vechi -> decizia drop
     assert votes[0]["user"] == (user or label_ui.LEGACY_USER)
     get(r.headers["location"])
     get(f"/b/{B3}")
@@ -379,7 +379,7 @@ def test_sesiunea_intreaga_a_analistului(tmp_path, mode):
     r = c.post(f"/b/{B2}/override", data={"label": "benign", "notes": "verificat", "csrf": csrf})
     seen.append(r.status_code)
     if admin:
-        assert r.status_code == 303 and es.buckets[B2]["override"]["label"] == "benign"
+        assert r.status_code == 303 and es.buckets[B2]["override"]["label"] == "drop"     # faza 29
     else:
         check_html(r, ok=(403,))
         assert "override" not in es.buckets[B2]
