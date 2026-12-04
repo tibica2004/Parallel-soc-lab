@@ -1,5 +1,4 @@
 """Modul degradat: esecul escaladeaza, restanta prioritizeaza, plafonul de timp taie."""
-import sys
 import time
 import types
 import uuid

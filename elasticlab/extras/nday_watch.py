@@ -85,8 +85,6 @@ CPE_VENDOR_PRODUCT = {
     "wp_core": ("wordpress", "wordpress"),
 }
 SEVERITIES = ("low", "medium", "high", "critical")
-CVE_SOURCES = ("osv", "nvd", "wporg", "wpscan", "patchstack", "wordfence")
-CVSS_UNKNOWN = -1.0  # marcam lipsa scorului; devine severity "medium" prudent
 
 
 # =============================================================================

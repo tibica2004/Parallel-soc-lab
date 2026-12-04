@@ -27,7 +27,6 @@ sunt pe logs-endpoint.events.* (process/file/network).
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from elasticlab.core import honeytokens
 from elasticlab.paths import REPO_ROOT

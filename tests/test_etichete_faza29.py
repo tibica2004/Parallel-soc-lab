@@ -22,8 +22,7 @@ from elasticlab.contracts.learning import (DECIDED_STORED, ActiveStats, CascadeM
                                            Consensus, ControllerInput, Decision, ExternalSourceConfig,
                                            LabeledBucket, ModelDecision, ModelRecord, ModelState,
                                            PipelinesConfig, Prediction, ShadowStats, ValidationMetrics,
-                                           Vote, decision_value, is_drop, model_decision_label,
-                                           to_decision)
+                                           Vote, decision_value, is_drop, model_decision_label)
 from elasticlab.contracts.schemas import EscalationReason
 from elasticlab.core import buckets as CB
 from elasticlab.core import cascade as K

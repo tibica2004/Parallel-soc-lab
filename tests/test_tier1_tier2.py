@@ -1,7 +1,6 @@
 """Faza 6: case_adapter, seed din entity_id, Tier 2 din orchestrator cu buget,
 acelasi chain_id pe tot lantul, verdictul Tier 1 nu ajunge la Tier 2."""
 import json
-import sys
 import types
 import uuid
 

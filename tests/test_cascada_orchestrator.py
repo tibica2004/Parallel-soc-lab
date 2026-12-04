@@ -4,7 +4,6 @@ L6 (eroarea -> pasul 4), Tier 1 -> Tier 2 prin magistrala cu identificatorul gru
 import types
 import uuid
 
-import pytest
 
 from elasticlab.apps import orchestrator
 from elasticlab.contracts.learning import CascadeMode, ModelDecision, ModelState, Prediction

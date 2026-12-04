@@ -1,6 +1,5 @@
 """Trasarea: ID-uri fara continut, modelul vede acelasi rezultat, contextul
 trece prin firul cu plafon si prin ToolNode, evidence_refs construite de cod."""
-import sys
 import types
 import uuid
 from datetime import datetime, timezone

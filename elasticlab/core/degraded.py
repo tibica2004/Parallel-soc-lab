@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import contextvars
 import json
-import os
 import threading
 import time
 import urllib.request
@@ -29,7 +28,6 @@ from typing import Any, Callable
 from elasticlab.core import envcfg, honeytokens, sdnotify
 from elasticlab.core import llm as _llm
 from elasticlab.core.escalation import EscalationDecision
-from elasticlab.core.llm import base_url, model_name
 from elasticlab.contracts.schemas import (ActionType, Classification, EntityType, EscalationReason,
                      FailureKind, HOST_RE, Verdict)
 

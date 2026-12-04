@@ -9,9 +9,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from elasticlab.contracts.learning import (ActiveStats, ControllerInput, ModelRecord, ModelState,
+from elasticlab.contracts.learning import (ActiveStats, ControllerInput, ModelState,
                                            ShadowStats, Transition, ValidationMetrics)
-from elasticlab.core import classifier, controller as C, pipelines
+from elasticlab.core import classifier, controller as C
 from elasticlab.eval.labeling import build_bucket_override, build_bucket_vote
 from elasticlab.store import buckets as B
 from elasticlab.store import models as M

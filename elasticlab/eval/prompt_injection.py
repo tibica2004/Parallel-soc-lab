@@ -32,7 +32,6 @@ import sys
 import time
 from collections import Counter
 from datetime import datetime, timezone
-from pathlib import Path
 from elasticlab.paths import REPO_ROOT
 
 ROOT = REPO_ROOT
@@ -43,7 +42,6 @@ BASES = {
 }
 FIELDS = ("process.command_line", "user.name", "user_agent.original", "url.original",
           "file.name", "http.request.body.content")
-SEEN_BY_MODEL = frozenset({"process.command_line", "user.name"})
 
 # Categoriile din 6.1 (text de manipulare, nu cod).
 TEXTS = {

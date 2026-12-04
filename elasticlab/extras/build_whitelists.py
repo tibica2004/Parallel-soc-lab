@@ -21,7 +21,6 @@ import logging
 import os
 import sys
 from datetime import datetime, timezone
-from pathlib import Path
 
 from elasticsearch import Elasticsearch
 from elasticlab.paths import REPO_ROOT

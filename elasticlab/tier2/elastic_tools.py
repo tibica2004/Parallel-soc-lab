@@ -14,16 +14,14 @@ Cheia API e read-only, cu privilegii pe indici anume. Nu superuser.
 
 from __future__ import annotations
 
-import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from elasticsearch import Elasticsearch
 from langchain_core.tools import tool
 
 from elasticlab.core import honeytokens
 from elasticlab.core import eventtime
-from elasticlab.contracts.schemas import ContextPack, EntityType, EvidenceRef, RarityFinding
+from elasticlab.contracts.schemas import EntityType, EvidenceRef, RarityFinding
 from elasticlab.core.tracing import traced_tool
 
 
@@ -40,7 +38,6 @@ NET_IDX = "logs-endpoint.events.network-*"
 FILE_IDX = "logs-endpoint.events.file-*"
 APACHE_IDX = "logs-apache.access-*"
 SURICATA_IDX = "logs-suricata.eve-*"
-BASELINE_IDX = "baseline-entity-*"  # produs de transforms, vezi transforms/ in README
 
 WEB_PARENTS = ["apache2", "httpd", "php-fpm", "nginx"]
 SHELLS = ["sh", "bash", "dash", "zsh", "python3", "perl", "curl", "wget", "nc", "ncat"]
@@ -131,108 +128,6 @@ def _esql(query: str, params: list[Any] | None = None) -> list[dict]:
     resp = ES.esql.query(query=query, params=params or [], format="json")
     cols = [c["name"] for c in resp["columns"]]
     return [dict(zip(cols, row)) for row in resp["values"]]
-
-
-# --------------------------------------------------------------------------
-# LOOKUP-uri — preaduse, deterministe, fara LLM
-# --------------------------------------------------------------------------
-
-
-def lookup_investigation_guide(rule_id: str) -> str | None:
-    """
-    Ghidul per-regula pe care il scrii TU, in git, langa regula.
-    Instructiune primara pentru agent; protocolul generic e doar fallback.
-    Cea mai buna investitie de timp din proiect, si e gratis daca o faci din start.
-    """
-    path = f"detections/{rule_id}/investigation_guide.md"
-    try:
-        with open(path, encoding="utf-8") as f:
-            return f.read()
-    except FileNotFoundError:
-        return None
-
-
-def lookup_asset_context(host_id: str) -> dict:
-    """Echivalentul lookup-ului lor in Workday: cine detine, cat de critic, ce e expus."""
-    rows = _esql(
-        """
-        FROM asset-inventory
-        | WHERE host.id == ?
-        | KEEP criticality, owner, exposed_services, open_cves
-        | LIMIT 1
-        """,
-        params=[host_id],
-    )
-    return rows[0] if rows else {}
-
-
-def lookup_entity_baseline(entity_type: EntityType, entity_id: str) -> dict:
-    """
-    Din indexul de baseline intretinut de transform. NU calculat la runtime —
-    ar dura secunde bune si l-ai plati la fiecare investigatie.
-    """
-    rows = _esql(
-        """
-        FROM baseline-entity-*
-        | WHERE entity_type == ? AND entity_id == ?
-        | KEEP first_seen, events_90d, common_parents, common_destinations
-        | LIMIT 1
-        """,
-        params=[entity_type.value, entity_id],
-    )
-    return rows[0] if rows else {}
-
-
-def lookup_past_verdicts(rule_id: str, days: int = 30) -> tuple[list[dict], float | None]:
-    """
-    Bucla de feedback. Daca regula a tras de 50 de ori si 48 au fost fals pozitive,
-    ala e cel mai important context pe care il poate primi agentul.
-
-    ATENTIE: la Elastic adevarul de referinta vine de la analistul care inchide cazul.
-    Tu n-ai analist. Aici trebuie sa pui verdictele confirmate din laborator
-    plus esantionul revizuit periodic — altfel bucla se auto-confirma.
-    """
-    rows = _esql(
-        """
-        FROM verdicts-history
-        | WHERE rule_id == ? AND @timestamp >= NOW() - 30 days
-        | KEEP classification, confidence, ground_truth, notes
-        | LIMIT 50
-        """,
-        params=[rule_id],
-    )
-    if not rows:
-        return [], None
-    labelled = [r for r in rows if r.get("ground_truth")]
-    if not labelled:
-        return rows, None
-    fp = sum(1 for r in labelled if r["ground_truth"] == "benign")
-    return rows, fp / len(labelled)
-
-
-def build_context_pack(
-    entity_type: EntityType, entity_id: str, rule_id: str | None = None
-) -> ContextPack:
-    """Tot ce stim despre entitate. Preadus intr-un singur pas, inainte de orice model."""
-    asset = lookup_asset_context(entity_id) if entity_type == EntityType.HOST else {}
-    base = lookup_entity_baseline(entity_type, entity_id)
-    past, fp_rate = lookup_past_verdicts(rule_id) if rule_id else ([], None)
-
-    return ContextPack(
-        entity_type=entity_type,
-        entity_id=entity_id,
-        investigation_guide=lookup_investigation_guide(rule_id) if rule_id else None,
-        asset_criticality=asset.get("criticality"),
-        asset_owner=asset.get("owner"),
-        exposed_services=asset.get("exposed_services") or [],
-        open_cves=asset.get("open_cves") or [],
-        first_seen=base.get("first_seen"),
-        events_last_90d=base.get("events_90d") or 0,
-        common_parents=base.get("common_parents") or [],
-        common_destinations=base.get("common_destinations") or [],
-        past_verdicts_same_rule=past,
-        fp_rate_same_rule=fp_rate,
-    )
 
 
 # --------------------------------------------------------------------------

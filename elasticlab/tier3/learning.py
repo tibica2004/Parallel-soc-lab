@@ -35,7 +35,6 @@ documente, nu pe toate; antrenarea nu porneste pe un set de etichete trunchiat.
 from __future__ import annotations
 
 import json
-import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable

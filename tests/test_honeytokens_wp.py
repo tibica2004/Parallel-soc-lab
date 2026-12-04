@@ -1,7 +1,6 @@
 """Pasul 3.C: momelile WordPress/MySQL. Reguli in multimea inchisa, regulile auditd
 corecte pentru kernel, config_error pentru IP-urile proprii/benign. Fara model si fara ES."""
 import re
-import sys
 import types
 from pathlib import Path
 

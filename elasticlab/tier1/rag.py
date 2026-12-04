@@ -18,7 +18,6 @@ prin campuri exacte. Modelul primeste cazurile ca REFERINTA, nu ca instructiuni.
 from __future__ import annotations
 
 from functools import lru_cache
-from pathlib import Path
 from typing import Literal
 
 import yaml

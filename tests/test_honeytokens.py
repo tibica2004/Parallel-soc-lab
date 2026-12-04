@@ -1,6 +1,5 @@
 """Honeytokens (faza 12): multime inchisa de reguli, escaladare mereu, podele pe
 ambele niveluri. Fara model si fara Elasticsearch."""
-import sys
 import types
 
 import pytest

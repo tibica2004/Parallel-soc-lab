@@ -244,35 +244,6 @@ class Verdict(BaseModel):
         return v
 
 
-class ContextPack(BaseModel):
-    """
-    Preadus determinist din Elastic INAINTE ca vreun model sa vada ceva.
-    Centrat pe entitate, nu pe amenintare: 'tot ce stim despre X',
-    nu 'tot ce e suspect la X'. A doua formulare reintroduce filtrul semantic.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    entity_type: EntityType
-    entity_id: str
-
-    investigation_guide: str | None = None       # scris de tine, in git, langa regula
-    asset_criticality: Literal["low", "medium", "high", "critical"] | None = None
-    asset_owner: str | None = None
-    exposed_services: list[str] = Field(default_factory=list)
-    open_cves: list[str] = Field(default_factory=list)
-
-    # Baseline-ul de entitate, produs de transforms. Vezi elastic_tools.py
-    first_seen: datetime | None = None
-    events_last_90d: int = 0
-    common_parents: list[str] = Field(default_factory=list)
-    common_destinations: list[str] = Field(default_factory=list)
-
-    # Bucla de feedback (echivalentul PastCasesByRulenameLookup de la Elastic)
-    past_verdicts_same_rule: list[dict] = Field(default_factory=list, max_length=50)
-    fp_rate_same_rule: float | None = None
-
-
 class RarityFinding(BaseModel):
     """Ce scoate sweep-ul programat. Complet agnostic fata de amenintare."""
 

@@ -1,7 +1,6 @@
 """Faza 24: cascada Tier 1 — tabelul de adevar (functie pura), esantionul de control, L4 (clase
 critice si podele), L6 (erori -> pasul 4), sursa externa de decizie."""
 import itertools
-from pathlib import Path
 
 import pytest
 

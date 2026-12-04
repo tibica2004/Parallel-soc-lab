@@ -28,7 +28,6 @@ import json
 import os
 import sys
 import uuid
-from collections.abc import Mapping
 from typing import Annotated, TypedDict
 
 from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage, ToolMessage
