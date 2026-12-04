@@ -402,9 +402,6 @@ step_admin() {
   # cand gazda e refacuta.
   ensure_key soc-benign-writer ES_BENIGN_WRITER_API_KEY \
     '{"w": {"indices": [{"names": ["benign-ground-truth"], "privileges": ["create_doc"]}]}}'
-  # Doar citirea starii clusterului si a snapshot-urilor (absence_check, readiness).
-  ensure_key soc-monitor ES_MONITOR_API_KEY \
-    '{"m": {"cluster": ["monitor", "monitor_snapshot", "read_slm"], "indices": []}}'
   # faza 29 (waf-generare): Tier 3 (--waf) si label_ui (/waf). Scrie DOAR soc-waf-rules (conditionat)
   # si adauga in soc-audit / soc-metrics; citeste dovezile, loviturile si etichetele.
   ensure_key soc-waf-writer ES_WAF_WRITER_API_KEY '{"waf": {"indices": [
@@ -412,6 +409,9 @@ step_admin() {
       {"names": ["soc-audit", "soc-metrics"], "privileges": ["create_doc"]},
       {"names": ["verdicts-history", "soc-incidents", "soc-buckets", "benign-ground-truth",
                  ".alerts-security.alerts-*", "logs-apache.error-*"], "privileges": ["read"]}]}}'
+  # Doar citirea starii clusterului si a snapshot-urilor (absence_check, readiness).
+  ensure_key soc-monitor ES_MONITOR_API_KEY \
+    '{"m": {"cluster": ["monitor", "monitor_snapshot", "read_slm"], "indices": []}}'
   admin_tags_key
   admin_reader_key
 

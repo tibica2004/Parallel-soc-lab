@@ -26,9 +26,13 @@ import re
 from datetime import datetime, timezone
 from enum import Enum
 
-from elasticlab.contracts.waf import (WAF_PROPOSAL_ID_RE, WAF_RULE_ID_MAX, WAF_RULE_ID_MIN,
-                                      WafParams, WafTemplate)
+from elasticlab.contracts.waf import WAF_PROPOSAL_ID_RE, WAF_RULE_ID_MIN, WafParams, WafTemplate
 
+# Id-urile pe care le aloca generarea: [WAF_RULE_ID_MIN, 9299989]. 9299989 = canarul testului de
+# livrare; 9299990..9299999 sunt ale tintei (9299999 preambulul never_block, 9299998 senzorul) —
+# acelasi interval ca validarea livrarii (ops/waf_conf.BUNDLE_ID_MAX, agentul waf-livrare).
+RULE_ID_ALLOC_MAX = 9_299_988
+RULE_ID_RENDER_MAX = 9_299_989
 RENDER_VERSION = "soc-waf/1"
 TAG = "soc-waf"
 MSG_PREFIX = "soc-waf"
@@ -125,7 +129,7 @@ def render(template: WafTemplate, params: WafParams, rule_id: int, mode: Mode | 
            proposal_id: str, expires_at: datetime | None = None) -> str:
     """Textul regulii (una sau mai multe linii SecRule inlantuite, terminat cu newline)."""
     template, mode = WafTemplate(template), Mode(mode)
-    if not (WAF_RULE_ID_MIN <= rule_id <= WAF_RULE_ID_MAX) or isinstance(rule_id, bool):
+    if not (WAF_RULE_ID_MIN <= rule_id <= RULE_ID_RENDER_MAX) or isinstance(rule_id, bool):
         raise RenderError("rule_id in afara intervalului rezervat")
     if not _PID.match(proposal_id or ""):
         raise RenderError("proposal_id invalid")

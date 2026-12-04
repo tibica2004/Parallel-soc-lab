@@ -37,8 +37,8 @@ from urllib.parse import parse_qsl, unquote
 from pydantic import ValidationError
 
 from elasticlab.contracts.schemas import MITRE_RE
-from elasticlab.contracts.waf import (ACTIVE_STATES, TARGET_RE, WAF_IP_TTL_MAX_H, WAF_RULE_ID_MAX,
-                                      WAF_RULE_ID_MIN, WafEvidence, WafParams, WafRule, WafState,
+from elasticlab.contracts.waf import (ACTIVE_STATES, TARGET_RE, WAF_IP_TTL_MAX_H, WAF_RULE_ID_MIN,
+                                      WafEvidence, WafParams, WafRule, WafState,
                                       WafTemplate)
 from elasticlab.core import policy
 from elasticlab.store import waf_rules as WR
@@ -550,7 +550,7 @@ def parse_hit(doc: dict) -> Hit | None:
         msg = " ".join(m for m in msg if isinstance(m, str))
     if not isinstance(msg, str) or "ModSecurity" not in msg:
         return None
-    ids = [int(x) for x in _HIT_ID.findall(msg) if WAF_RULE_ID_MIN <= int(x) <= WAF_RULE_ID_MAX]
+    ids = [int(x) for x in _HIT_ID.findall(msg) if WAF_RULE_ID_MIN <= int(x) <= R.RULE_ID_ALLOC_MAX]
     if len(ids) != 1:
         return None
     pm = _HIT_MSG.search(msg)
@@ -1019,8 +1019,8 @@ def lifecycle(es, rules: list[tuple[dict, int, int]], now: datetime, cfg: WafCon
     except Exception as e:  # noqa: BLE001
         rep.errors.append(_err("etichete Drop", e))
         vgt, bc = {}, {}
-    ctx = Ctx(now=now, cfg=cfg, shadow_gate=A.gate(A.KIND_SHADOW, docs, env),
-              enforce_gate=A.gate(A.KIND_ENFORCE, docs, env), dropped=dropped_ids(open_docs, vgt, bc),
+    ctx = Ctx(now=now, cfg=cfg, shadow_gate=A.gate(A.KIND_SHADOW, docs, env, now),
+              enforce_gate=A.gate(A.KIND_ENFORCE, docs, env, now), dropped=dropped_ids(open_docs, vgt, bc),
               hits_truncated=truncated)
     rep.stats["gates"] = {g.kind: {"mode": g.mode, "allowed": g.allowed, "reason": g.reason,
                                    "successes": g.successes, "trials": g.trials, "wilson_low": g.wilson_low}

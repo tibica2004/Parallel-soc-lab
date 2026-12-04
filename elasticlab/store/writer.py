@@ -306,6 +306,9 @@ def set_bucket_tier2(es, bucket_id: str, *, summary: str, chain_id: str | None, 
 WAF_RULES_IDX = "soc-waf-rules"
 WAF_COUNTER_ID = "rule-id-counter"
 WAF_METRICS_IDX = "soc-metrics"
+# Ultimul id pe care il da alocarea: 9299989 e canarul testului de livrare, 9299990..9299999 sunt ale
+# tintei (preambulul never_block, senzorul). = tier3/waf_render.RULE_ID_ALLOC_MAX.
+WAF_RULE_ID_ALLOC_MAX = 9_299_988
 
 
 def waf_client():
@@ -337,7 +340,7 @@ def allocate_waf_rule_id(es, floor: int, *, now: datetime) -> int:
     reintroduce id-uri deja date (regulile expirate/respinse raman in index)."""
     from elasticsearch import ConflictError, NotFoundError
 
-    from elasticlab.contracts.waf import WAF_RULE_ID_MAX, WAF_RULE_ID_MIN
+    from elasticlab.contracts.waf import WAF_RULE_ID_MIN
     for attempt in range(RMW_RETRIES):
         if attempt:
             time.sleep(RMW_BACKOFF_S * attempt * (0.5 + random.random()))
@@ -347,7 +350,7 @@ def allocate_waf_rule_id(es, floor: int, *, now: datetime) -> int:
         except NotFoundError:
             cur, seq = 0, None
         nxt = max(cur, int(floor), WAF_RULE_ID_MIN - 1) + 1
-        if nxt > WAF_RULE_ID_MAX:
+        if nxt > WAF_RULE_ID_ALLOC_MAX:
             raise RuntimeError("intervalul de id-uri WAF s-a epuizat")
         doc = {"kind": "counter", "last_id": nxt, "updated_at": as_utc(now).isoformat()}
         try:
