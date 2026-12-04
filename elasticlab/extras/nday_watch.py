@@ -46,6 +46,7 @@ from elasticsearch import Elasticsearch
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from elasticlab.extras.exposure import in_range, parse_version
+from elasticlab.core import monitored
 from elasticlab.paths import REPO_ROOT
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s",
@@ -59,7 +60,8 @@ SBOM_INDEX = os.environ.get("NDAY_SBOM_INDEX", "logs-soc.sbom-*")
 VULNS_INDEX = os.environ.get("NDAY_VULNS_INDEX", "asset-vulns")
 INCIDENTS_INDEX = os.environ.get("NDAY_INCIDENTS_INDEX", "soc-incidents")
 METRICS_INDEX = os.environ.get("NDAY_METRICS_INDEX", "soc-metrics")
-HOST = os.environ.get("NDAY_HOST", "web-prod")
+# Faza 30: din mediu daca e pusa, altfel din config/targets.yml (`monitored:`; implicit web-prod).
+HOST = monitored.env_or("NDAY_HOST", lambda: monitored.primary_host(sensor="sbom"))
 
 HTTP_TIMEOUT = float(os.environ.get("NDAY_HTTP_TIMEOUT", "30"))
 HTTP_RETRIES = int(os.environ.get("NDAY_HTTP_RETRIES", "3"))

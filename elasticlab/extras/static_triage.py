@@ -55,6 +55,7 @@ from enum import Enum
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from elasticlab.core import monitored
 from elasticlab.paths import REPO_ROOT
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s",
@@ -69,13 +70,14 @@ CHECKSUMS_URL = "https://api.wordpress.org/core/checksums/1.0/"
 
 SNAPSHOT = Path(os.environ.get("STATIC_SNAPSHOT", str(ROOT / "data" / "static" / "webroot-snapshot")))
 SEMGREP = os.environ.get("SEMGREP_BIN", str(Path.home() / "semgrep-venv" / "bin" / "semgrep"))
-READER_TARGET = os.environ.get("SOC_READER_TARGET", "soc-reader@192.168.10.138")
+# Faza 30: din mediu daca e pusa, altfel din config/targets.yml (`monitored:`; implicit web-prod).
+READER_TARGET = monitored.env_or("SOC_READER_TARGET", monitored.reader_target)
 READER_KEY = os.environ.get("SOC_READER_KEY", str(Path.home() / ".ssh" / "soc-reader"))
 
 FINDINGS_INDEX = os.environ.get("STATIC_FINDINGS_INDEX", "static-findings")
 INCIDENTS_INDEX = os.environ.get("STATIC_INCIDENTS_INDEX", "soc-incidents")
 METRICS_INDEX = os.environ.get("STATIC_METRICS_INDEX", "soc-metrics")
-HOST = os.environ.get("STATIC_HOST", "web-prod")
+HOST = monitored.env_or("STATIC_HOST", lambda: monitored.primary_host(sensor="soc_reader"))
 
 MAX_FINDINGS = int(os.environ.get("STATIC_MAX_FINDINGS", "200"))
 MAX_MINUTES = float(os.environ.get("STATIC_MAX_MINUTES", "60"))

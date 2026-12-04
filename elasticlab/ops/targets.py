@@ -23,6 +23,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from elasticlab.contracts.waf import TARGET_RE, USER_RE
+from elasticlab.core import monitored as M
 from elasticlab.paths import REPO_ROOT
 
 CONFIG_PATH = REPO_ROOT / "config" / "targets.yml"
@@ -70,9 +71,13 @@ class TargetsConfig(BaseModel):
     soc_host: str = "192.168.10.121"
     never_block: tuple[str, ...] = Field(default=(), max_length=MAX_NEVER_BLOCK)
     targets: tuple[Target, ...] = Field(default=(), max_length=MAX_TARGETS)
+    # Faza 30 (tinte): gazdele monitorizate (core/monitored.py: host.name, rol, IP-uri, senzori).
+    # Lipsa/gol = implicitul web-prod (comportamentul de dinainte).
+    monitored: tuple[M.MonitoredHost, ...] = ()
 
     _ipv = field_validator("soc_host", mode="before")(lambda v: _ip(v))
     _nb = field_validator("never_block", mode="before")(lambda v: tuple(_net(x) for x in (v or ())))
+    _mon = field_validator("monitored", mode="before")(lambda v: M.validate_hosts(v))
 
     @model_validator(mode="after")
     def _unic(self) -> "TargetsConfig":
@@ -82,6 +87,16 @@ class TargetsConfig(BaseModel):
             raise ValueError("nume de tinta duplicat in targets.yml")
         if len(set(ips)) != len(ips):
             raise ValueError("IP de tinta duplicat in targets.yml")
+        # Faza 30: o gazda monitorizata legata de o tinta WAF trebuie sa fie aceeasi masina
+        # (tinta exista si IP-ul ei e printre IP-urile gazdei): o singura sursa, fara derive.
+        for h in self.monitored:
+            if h.waf_target is None:
+                continue
+            t = self.get(h.waf_target)
+            if t is None:
+                raise ValueError(f"monitored {h.host_name}: waf_target {h.waf_target!r} nu e in targets")
+            if t.ip not in h.ips:
+                raise ValueError(f"monitored {h.host_name}: IP-ul tintei {h.waf_target} ({t.ip}) lipseste din ips")
         return self
 
     def get(self, name: str) -> Target | None:
@@ -150,6 +165,10 @@ def main(argv: list[str] | None = None) -> int:
     for t in cfg.targets:
         print(f"{t.name:12s} {t.ip:15s} user={t.ssh_user} waf={t.waf} "
               f"enabled={'da' if t.enabled else 'nu'} never_block={','.join(t.never_block) or '-'}")
+    for h in cfg.monitored or (M.LEGACY,):
+        print(f"monitorizat {h.host_name:20s} rol={h.role} ips={','.join(h.ips) or '-'} "
+              f"senzori={','.join(h.sensors) or '-'}{' ABSENT' if h.absent else ''}"
+              f"{'' if cfg.monitored else ' (implicit)'}")
     return 0
 
 
