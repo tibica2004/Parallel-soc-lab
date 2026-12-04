@@ -402,6 +402,9 @@ step_admin() {
   admin_reader_key
   # faza 29 (autoinchidere): cheia inchiderii automate a alertelor (optionala; nu e in REQUIRED_KEYS)
   admin_close_key
+  # faza 29 (waf-livrare): livrarea WAF (ops/waf_push.py) citeste DOAR soc-waf-rules (fara scriere).
+  ensure_key soc-waf-reader ES_WAF_READER_API_KEY '{"r": {"indices": [{"names": ["soc-waf-rules"],
+      "privileges": ["read", "view_index_metadata"]}]}}'
 
   say "admin: verificarea cheilor (apeluri fara efect)"
   check_keys || die "o cheie nu are drepturile asteptate (vezi mai sus)"
@@ -901,6 +904,12 @@ step_config() {
   set_default SOC_BUS inprocess
   set_default CASCADE_KILL_FILE "$KILL_FILE"
   set_default SOC_MODELS_DIR "$LAB/data/models"
+  # faza 29 (waf-livrare): livrarea regulilor WAF porneste OPRITA; shadow/on le pune omul.
+  set_default WAF_PUSH off
+  case "$(get_env WAF_PUSH)" in
+    off|shadow|on) ;;
+    *) die "WAF_PUSH are o valoare necunoscuta in soc.env (permise: off, shadow, on)" ;;
+  esac
   # Cheia sesiunilor interfetei: fara ea, fiecare repornire a soc-label-ui delogheaza pe toata
   # lumea. Generata o singura data (lipsa sau CHANGE_ME), direct in soc.env, NEAFISATA.
   if has_env LABEL_UI_SECRET; then
@@ -1120,6 +1129,16 @@ step_verify() {
     *)      bad "modul cascadei nu se poate citi din cod" ;;
   esac
   [ ! -e "$ABSENT_FILE" ] || note "data/targets-absent exista: backup-pull, restore-test si static se sar (gazdele-tinta lipsesc)"
+  # faza 29 (waf-livrare): modul livrarii WAF si ce ii trebuie
+  case "$(get_env WAF_PUSH 2>/dev/null || true)" in
+    ""|off) ok "livrarea WAF: off" ;;
+    shadow|on)
+      warnf "livrarea WAF: $(get_env WAF_PUSH) (pus de om)"
+      has_env ES_WAF_READER_API_KEY || bad "WAF_PUSH != off, dar ES_WAF_READER_API_KEY lipseste (pasul admin)"
+      [ "$(get_env WAF_PUSH)" != on ] || [ -f "$HOME/.ssh/soc-waf-push" ] || bad "WAF_PUSH=on, dar cheia ~/.ssh/soc-waf-push lipseste" ;;
+    *) bad "WAF_PUSH are o valoare necunoscuta" ;;
+  esac
+  [ ! -e "$LAB/data/autonomy-waf.disabled" ] || note "data/autonomy-waf.disabled exista: livrarea WAF trimite pachete GOALE"
 
   say "verify 3/7. Unitatile instalate = cele din depozit"
   want=$(grep '^ExecStart=' "$ROOT/deploy/soc-orchestrator.service")

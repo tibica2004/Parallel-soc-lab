@@ -1,0 +1,10 @@
+[Unit]
+Description=Agentic SOC - faza 29: livrarea regulilor WAF pe tinte, la 5 minute
+
+[Timer]
+OnCalendar=*:0/5
+RandomizedDelaySec=20s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
