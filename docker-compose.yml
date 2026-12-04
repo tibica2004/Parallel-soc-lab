@@ -1,9 +1,21 @@
+# Faza 30: rotatia jurnalelor containerelor (driverul json-file, implicit fara limita: jurnalele
+# cresteau fara margine pe discul de 160 GB al lui es-node-1). Cel mult 5 x 50 MB per container,
+# fisierele rotite comprimate. Se aplica doar containerelor RECREATE (docker compose up -d
+# --force-recreate); `docker logs` merge ca inainte.
+x-logging: &jurnale-rotite
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+    compress: "true"
+
 services:
   es01:
     image: docker.elastic.co/elasticsearch/elasticsearch:9.5.1
     container_name: es01
     # Porneste singur dupa restartul masinii (oprit manual = ramane oprit).
     restart: unless-stopped
+    logging: *jurnale-rotite
     environment:
       - node.name=es01
       - discovery.type=single-node
@@ -34,6 +46,7 @@ services:
     image: docker.elastic.co/kibana/kibana:9.5.1
     container_name: kibana
     restart: unless-stopped
+    logging: *jurnale-rotite
     environment:
       - SERVER_NAME=kibana
       - SERVER_HOST=0.0.0.0

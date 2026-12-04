@@ -107,6 +107,12 @@
     {% if user %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}">
       <button type="submit">Iesire</button></form>{% else %}<a href="/login">Autentificare</a>{% endif %}
   </header>
+  {% if is_admin and weak_hash_users %}
+    {#- Faza 30: doar numele (niciodata hash-ul), doar administratorilor. -#}
+    <p class="err" role="alert">Utilizatori cu hash de parola vechi (sub 600 000 de iteratii):
+      {{ weak_hash_users | join(", ") }}. Regenerare: <code>python3 label_ui.py --hash-parola NUME</code>
+      (omul isi tasteaza parola), apoi intrarea noua in soc.env si repornirea soc-label-ui.</p>
+  {% endif %}
 
   {% if view == "notfound" %}
     <p class="err" role="alert">{{ what or "Verdictul" }} nu exista.</p>

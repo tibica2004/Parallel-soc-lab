@@ -35,6 +35,7 @@ ROOT = REPO_ROOT
 STATE = Path(os.environ.get("LLM_PROBE_STATE", str(ROOT / "data" / "llm_probe.json")))
 TAGS_TIMEOUT_S = 5
 GEN_TIMEOUT_S = 60
+GPU_WAIT_S = 10.0          # faza 30: asteptarea maxima la lacatul GPU inainte de generare
 from elasticlab.core import envcfg  # noqa: E402
 GEN_EVERY_MIN = envcfg.env_int("LLM_PROBE_GEN_EVERY_MIN", 5, 0, 60)     # faza 29: fara exceptie la import
 FAIL_LIMIT = 3
@@ -150,17 +151,36 @@ def main() -> int:
     doc.update({"ok": ok, "models": names, "error": err or why})
 
     if ok and GEN_EVERY_MIN > 0 and now.minute % GEN_EVERY_MIN == 0:
-        t1 = time.monotonic()
+        # Faza 30: generarea ia si ea un loc pe lacatul GPU intre procese (core/llm), asteptand cel
+        # mult GPU_WAIT_S. GPU ocupat de alt proces = generarea se sare (gen_skipped=gpu_busy), NU e
+        # un esec: altfel o cerere lunga a Tier 3 / harness-ului ar numara spre FAIL_LIMIT si ar
+        # deschide circuitul orchestratorului pe un model care merge.
+        from elasticlab.core import llm as _llm
+        t_wait = time.monotonic()
+        slot, busy = None, False
         try:
-            g = requests.post(f"{base}/api/generate", timeout=GEN_TIMEOUT_S, json={
-                "model": model, "prompt": "ping", "stream": False, "think": False,
-                "options": {"num_predict": 5, "temperature": 0}})
-            g.raise_for_status()
-            doc["gen_latency_ms"] = int((time.monotonic() - t1) * 1000)
-            doc["gen_eval_count"] = g.json().get("eval_count")
-        except Exception as e:  # noqa: BLE001
-            doc.update({"ok": False, "error": f"generare: {type(e).__name__}: {str(e)[:150]}"})
-            ok = False
+            slot = _llm.acquire_gpu_slot(GPU_WAIT_S, label="sonda")
+        except _llm.LLMBusy:
+            busy = True
+        if _llm.LLM_GPU_SLOTS > 0:
+            doc["gpu_wait_ms"] = int((time.monotonic() - t_wait) * 1000)
+        if busy:
+            doc["gen_skipped"] = "gpu_busy"
+        else:
+            t1 = time.monotonic()
+            try:
+                g = requests.post(f"{base}/api/generate", timeout=GEN_TIMEOUT_S, json={
+                    "model": model, "prompt": "ping", "stream": False, "think": False,
+                    "options": {"num_predict": 5, "temperature": 0}})
+                g.raise_for_status()
+                doc["gen_latency_ms"] = int((time.monotonic() - t1) * 1000)
+                doc["gen_eval_count"] = g.json().get("eval_count")
+            except Exception as e:  # noqa: BLE001
+                doc.update({"ok": False, "error": f"generare: {type(e).__name__}: {str(e)[:150]}"})
+                ok = False
+            finally:
+                if slot is not None:
+                    slot.release()
 
     st = load_state()
     # Identitatea modelului servit (doar INREGISTRARE, nu blocheaza nimic): digestul ajunge in

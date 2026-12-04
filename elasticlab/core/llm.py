@@ -1,8 +1,12 @@
 from __future__ import annotations
 import os, re, json
+import errno
+import fcntl
+import logging
 import threading
 import time
 from collections import Counter
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -64,10 +68,16 @@ def _chat(role: str, model: str, url: str, max_retries: int) -> ChatOpenAI:
     )
 
 
-def get_llm(role: str, json_schema: dict | None = None) -> ChatOpenAI:
+def get_llm(role: str, json_schema: dict | None = None):
     """Clientul direct al rolului (modelul principal, reincercarile clientului). Folosit de
-    Tier 3 si de triajul static; calea de verdict (Tier 1 / Tier 2) foloseste `resilient(role)`."""
-    return _chat(role, model_name(role), base_url(role), LLM_MAX_RETRIES)
+    Tier 3 si de triajul static; calea de verdict (Tier 1 / Tier 2) foloseste `resilient(role)`.
+
+    Faza 30: cu lacatul GPU pornit (LLM_GPU_SLOTS >= 1, implicit) clientul e invelit in
+    `GpuLockedChat`: fiecare invoke() asteapta un loc pe GPU (poarta din proces + lacatul intre
+    procese). Cu LLM_GPU_SLOTS=0 se intoarce clientul ChatOpenAI de dinainte, neschimbat."""
+    url = base_url(role)
+    client = _chat(role, model_name(role), url, LLM_MAX_RETRIES)
+    return GpuLockedChat(client, url) if LLM_GPU_SLOTS > 0 else client
 
 
 # ==============================================================================
@@ -87,6 +97,8 @@ CB_FAILS = envcfg.env_int("LLM_CB_FAILS", 3, 1, 100)
 CB_OPEN_S = envcfg.env_float("LLM_CB_OPEN_S", 120.0, 1, 86_400)
 LLM_CONCURRENCY = envcfg.env_int("LLM_CONCURRENCY", 1, 1, 16)
 LLM_QUEUE_WAIT_S = envcfg.env_float("LLM_QUEUE_WAIT_S", 300.0, 1, 3600)
+# Faza 30: locurile lacatului GPU intre procese (0 = oprit, comportamentul fazei 29). Vezi gpu_slot().
+LLM_GPU_SLOTS = envcfg.env_int("LLM_GPU_SLOTS", 1, 0, 16)
 PROBE_FRESH_S = envcfg.env_float("LLM_PROBE_FRESH_S", 180.0, 10, 3600)
 PROBE_FAIL_LIMIT = 3            # = ops/llm_probe.FAIL_LIMIT (core nu importa din ops)
 _RETRY_BACKOFF_S = 0.5
@@ -97,7 +109,8 @@ class LLMUnavailable(RuntimeError):
 
 
 class LLMBusy(RuntimeError):
-    """Poarta de concurenta nu s-a eliberat in LLM_QUEUE_WAIT_S (GPU ocupat de acest proces)."""
+    """Poarta de concurenta (din proces) sau lacatul GPU (intre procese) nu s-a eliberat in
+    LLM_QUEUE_WAIT_S: GPU ocupat de acest proces sau de altul (harness, Tier 3, triajul static)."""
 
 
 class LLMAbandoned(RuntimeError):
@@ -228,6 +241,206 @@ def reset_state() -> None:
         _GATES.clear()
         _COUNTS.clear()
     _PROBE_CACHE.update(at=-1e9, data=None)
+
+
+# ==============================================================================
+# Faza 30: lacatul GPU intre procese
+# ==============================================================================
+# Poarta de mai sus (_gate) vede doar firele ACESTUI proces. Pe es-node-1 acelasi GPU (un singur
+# Ollama prin soc-llm-tunnel) il folosesc si alte procese: harness-ul / portile, Tier 3 orar
+# (naratiuni, reguli, planuri de vanatoare), triajul static, generarea sondei. Cererile lor se
+# suprapuneau cu ale orchestratorului; in coada Ollama timpul de asteptare se numara in timeout-ul
+# cererii (90 s pe `fast`), deci o cerere a Tier 3 putea face sa expire cazul orchestratorului.
+#
+# Lacatul: LLM_GPU_SLOTS fisiere `<LLM_GPU_LOCK>.<i>` (implicit data/llm-gpu.lock.0), fiecare un
+# loc, luat cu fcntl.flock(LOCK_EX | LOCK_NB) si sondat la _GPU_POLL_S pana la LLM_QUEUE_WAIT_S.
+#   - eliberare garantata: locul = un descriptor deschis; `finally` il inchide, iar la moartea
+#     procesului (inclusiv SIGKILL) nucleul elibereaza flock-ul. Niciun fisier PID, nimic de curatat.
+#   - nu blocheaza la infinit: dupa LLM_QUEUE_WAIT_S -> LLMBusy, tratat EXACT ca poarta plina de
+#     azi (nu deschide circuitul, nu trece la rezerva, care e pe acelasi GPU; in orchestrator cazul
+#     ajunge pe calea de esec existenta: verdict scris de cod + escaladare). Cazul abandonat
+#     (plafonul de timp, SIGTERM) iese din asteptare cu LLMAbandoned.
+#   - asteptarea se adauga in CaseClock pe masura ce trece (nu se numara in plafonul cazului, tot
+#     marginita la inca un plafon) si ajunge in metrici: llm_queue_ms (asteptarea totala, ca in faza
+#     29) + llm_gpu_lock_ms / _ms_max / _busy / _error in type=cycle.llm_observe.
+#   - echitate: cine asteapta tine LOCK_SH pe `<LLM_GPU_LOCK>.wait`; un proces care tocmai a
+#     eliberat si cere iar (Tier 3 cu cereri la rand) vede ca altcineva asteapta si se aseaza si el
+#     la coada, in loc sa reia locul imediat. Nu e FIFO strict, dar nu infometeaza orchestratorul.
+#   - eroare la fisier (permisiuni, disc): fara lacat intre procese, ca in faza 29 (avertisment o
+#     data + llm_gpu_lock_error). Lacatul e coordonare, nu control de securitate: sa blocheze
+#     toate apelurile spre model ar trimite tot SOC-ul pe modul degradat.
+# Implicit 1 loc: orchestratorul are deja LLM_CONCURRENCY=1, deci singur nu simte nimic; diferenta
+# apare doar cand alt proces foloseste GPU-ul in acelasi timp. LLM_GPU_SLOTS=0 = comportamentul
+# fazei 29. Toate procesele trebuie sa vada aceeasi valoare (soc.env); un proces cu mai putine
+# locuri foloseste doar primele fisiere (mai prudent). OpenClaw (pe atacator) NU e acoperit: alta
+# gazda, acelasi GPU prin alt tunel.
+
+log = logging.getLogger("soc.llm")
+_GPU_POLL_S = 0.025
+_GPU_LOG_WAIT_S = 1.0
+_GPU_WARNED = {"error": False}
+
+
+def gpu_lock_path(env=None) -> Path:
+    """Prefixul fisierelor lacatului: LLM_GPU_LOCK sau data/llm-gpu.lock (citit la fiecare apel)."""
+    env = os.environ if env is None else env
+    raw = (env.get("LLM_GPU_LOCK") or "").strip()
+    if raw:
+        return Path(raw)
+    from elasticlab.paths import REPO_ROOT
+    return REPO_ROOT / "data" / "llm-gpu.lock"
+
+
+def _lock_nb(fd: int, op: int) -> bool:
+    """flock fara asteptare. True = luat; False = ocupat; alta eroare a sistemului -> OSError."""
+    try:
+        fcntl.flock(fd, op | fcntl.LOCK_NB)
+        return True
+    except OSError as e:
+        if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+            return False
+        raise
+
+
+def _others_waiting(wfd: int) -> bool:
+    """Altcineva tine LOCK_SH pe fisierul de asteptare (sta la coada)."""
+    if _lock_nb(wfd, fcntl.LOCK_EX):
+        fcntl.flock(wfd, fcntl.LOCK_UN)
+        return False
+    return True
+
+
+class GpuSlot:
+    """Un loc luat pe GPU; release() inchide descriptorul (= flock eliberat). Idempotent."""
+
+    def __init__(self, fd: int, index: int, waited_s: float):
+        self.fd: int | None = fd
+        self.index = index
+        self.waited_s = waited_s
+
+    def release(self) -> None:
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _gpu_error(e: BaseException) -> None:
+    _record_gpu_lock(0, "error")
+    if not _GPU_WARNED["error"]:
+        _GPU_WARNED["error"] = True
+        log.warning("lacatul GPU intre procese indisponibil (%s: %s); se continua fara el, ca in faza 29",
+                    type(e).__name__, str(e)[:200])
+
+
+def acquire_gpu_slot(timeout_s: float, clock: "CaseClock | None" = None, *, slots: int | None = None,
+                     path: Path | None = None, label: str = "gpu", poll_s: float = _GPU_POLL_S,
+                     sleep=time.sleep, monotonic=time.monotonic) -> GpuSlot | None:
+    """Un loc din cele `slots` (implicit LLM_GPU_SLOTS) ale lacatului GPU intre procese.
+
+    None = lacat oprit (0 locuri) sau fisier inaccesibil (fara lacat, ca in faza 29). Ridica
+    LLMBusy dupa timeout_s fara loc si LLMAbandoned daca cazul (clock) e abandonat in asteptare."""
+    n = LLM_GPU_SLOTS if slots is None else int(slots)
+    if n <= 0:
+        return None
+    p = Path(path) if path is not None else gpu_lock_path()
+    fds: list[int] = []
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        for i in range(n):
+            fds.append(os.open(str(p.with_name(f"{p.name}.{i}")), flags, 0o600))
+        fds.append(os.open(str(p.with_name(f"{p.name}.wait")), flags, 0o600))
+    except OSError as e:
+        for fd in fds:
+            os.close(fd)
+        _gpu_error(e)
+        return None
+    wfd, slot_fds = fds[-1], fds[:-1]
+    kept: int | None = None
+    t0 = last = monotonic()
+    queued = False
+    try:
+        while True:
+            if clock is not None and clock.abandoned:
+                raise LLMAbandoned("cazul a fost abandonat in asteptarea GPU-ului")
+            if queued or not _others_waiting(wfd):
+                for i, fd in enumerate(slot_fds):
+                    if _lock_nb(fd, fcntl.LOCK_EX):
+                        kept = fd
+                        now = monotonic()
+                        if clock is not None:
+                            clock.add_wait(now - last)
+                        waited = now - t0
+                        _record_gpu_lock(int(waited * 1000), "ok")
+                        if waited >= _GPU_LOG_WAIT_S:
+                            log.info("GPU %s: loc %d dupa %.1f s de asteptare", label, i, waited)
+                        return GpuSlot(fd, i, waited)
+            now = monotonic()
+            if clock is not None:
+                clock.add_wait(now - last)
+            last = now
+            if now - t0 >= timeout_s:
+                _record_gpu_lock(int((now - t0) * 1000), "busy")
+                raise LLMBusy(f"lacatul GPU ({label}, {n} locuri) ocupat peste {timeout_s:.0f} s")
+            if not queued:
+                queued = _lock_nb(wfd, fcntl.LOCK_SH)
+            sleep(max(0.0, min(poll_s, t0 + timeout_s - now)))
+    except OSError as e:          # flock refuzat de sistem (ex. ENOLCK): fara lacat, ca in faza 29
+        _gpu_error(e)
+        return None
+    finally:
+        for fd in fds:
+            if fd != kept:
+                try:
+                    os.close(fd)        # inchiderea elibereaza si LOCK_SH de asteptare
+                except OSError:
+                    pass
+
+
+@contextmanager
+def gpu_slot(base: str, clock: "CaseClock | None" = None, *, label: str | None = None):
+    """Locul pe GPU pentru O cerere: poarta din proces (_gate, LLM_CONCURRENCY), apoi lacatul
+    intre procese, ambele in LLM_QUEUE_WAIT_S. Eliberate in ordine inversa, si la exceptii."""
+    label = label or base
+    gate = _gate(base)
+    t0 = time.monotonic()
+    if not gate.acquire(timeout=LLM_QUEUE_WAIT_S):
+        raise LLMBusy(f"poarta spre {label} ocupata peste {LLM_QUEUE_WAIT_S:.0f} s")
+    try:
+        waited = time.monotonic() - t0
+        if clock is not None:
+            clock.add_wait(waited)
+        slot = acquire_gpu_slot(max(0.0, LLM_QUEUE_WAIT_S - waited), clock, label=label)
+        try:
+            _record_queue(time.monotonic() - t0)
+            yield slot
+        finally:
+            if slot is not None:
+                slot.release()
+    finally:
+        gate.release()
+
+
+class GpuLockedChat:
+    """Clientul direct (get_llm) cu locul pe GPU in jurul fiecarui invoke(). Restul atributelor
+    trec la clientul invelit (model_name, ...); bind_tools intoarce tot un client cu lacat."""
+
+    def __init__(self, inner, base: str):
+        self._inner = inner
+        self._base = base
+
+    def invoke(self, messages, *args, **kw):
+        with gpu_slot(self._base, CASE_CLOCK.get()):
+            return self._inner.invoke(messages, *args, **kw)
+
+    def bind_tools(self, tools, **kw) -> "GpuLockedChat":
+        return GpuLockedChat(self._inner.bind_tools(tools, **kw), self._base)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
 
 
 class CaseClock:
@@ -405,23 +618,14 @@ class ResilientLLM:
         for i in range(attempts):
             if clock is not None and clock.abandoned:
                 raise LLMAbandoned("cazul a fost abandonat; cererea nu mai pleaca")
-            gate = _gate(ep.base)
-            t0 = time.monotonic()
-            if not gate.acquire(timeout=LLM_QUEUE_WAIT_S):
-                raise LLMBusy(f"poarta spre {ep.label} ocupata peste {LLM_QUEUE_WAIT_S:.0f} s")
-            waited = time.monotonic() - t0
-            if clock is not None:
-                clock.add_wait(waited)
-            _record_queue(waited)
             try:
-                if clock is not None and clock.abandoned:
-                    raise LLMAbandoned("cazul a fost abandonat; cererea nu mai pleaca")
-                return self._client(ep).invoke(messages, **kw)
+                with gpu_slot(ep.base, clock, label=ep.label):
+                    if clock is not None and clock.abandoned:
+                        raise LLMAbandoned("cazul a fost abandonat; cererea nu mai pleaca")
+                    return self._client(ep).invoke(messages, **kw)
             except Exception as e:  # noqa: BLE001
-                if isinstance(e, LLMAbandoned) or not _retryable(e) or i == attempts - 1:
+                if isinstance(e, (LLMAbandoned, LLMBusy)) or not _retryable(e) or i == attempts - 1:
                     raise
-            finally:
-                gate.release()
             self._sleep(min(_RETRY_BACKOFF_S * (2 ** i), 4.0))
         raise LLMUnavailable("nicio incercare")      # nu se ajunge aici
 
@@ -472,6 +676,14 @@ def _record_queue(waited_s: float) -> None:
         from elasticlab.core import tracing
         tracing.record_queue_wait(int(waited_s * 1000))
     except Exception:  # noqa: BLE001
+        pass
+
+
+def _record_gpu_lock(waited_ms: int, outcome: str) -> None:
+    try:
+        from elasticlab.core import tracing
+        tracing.record_gpu_lock(waited_ms, outcome)
+    except Exception:  # noqa: BLE001 — masuratoarea nu are voie sa strice cazul
         pass
 
 

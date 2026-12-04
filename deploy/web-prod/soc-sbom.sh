@@ -66,7 +66,9 @@ collect() {
     # (bug gasit la 3.B: "Loaded" aparea ca modul Apache in SBOM).
     mods="$(apache2ctl -M 2>/dev/null | awk '$1 ~ /_module$/ {print $1}' | sed 's/_module$//' || true)"
     if [ -z "$mods" ]; then
-        mods="$(ls /etc/apache2/mods-enabled/*.load 2>/dev/null | xargs -r -n1 basename | sed 's/\.load$//' || true)"
+        mods="$(for f in /etc/apache2/mods-enabled/*.load; do
+                    if [ -e "$f" ] || [ -L "$f" ]; then basename "$f" .load; fi
+                done)"
     fi
     local m
     for m in $mods; do emit apache_module "$m" ""; done

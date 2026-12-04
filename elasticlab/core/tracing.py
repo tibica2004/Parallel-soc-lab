@@ -411,3 +411,14 @@ def record_queue_wait(ms: int) -> None:
     tr = _current.get()
     if tr is not None:
         tr.queue_ms += int(ms or 0)
+
+
+def record_gpu_lock(ms: int, outcome: str) -> None:
+    """Faza 30: lacatul GPU intre procese (core/llm.acquire_gpu_slot). outcome: ok | busy | error.
+    In type=cycle.llm_observe: llm_gpu_lock_ms (suma), llm_gpu_lock_ms_max, llm_gpu_lock_busy,
+    llm_gpu_lock_error. Partea de asteptare intra si in llm_queue_ms (asteptarea totala)."""
+    if outcome in ("busy", "error"):
+        _observe(f"llm_gpu_lock_{outcome}")
+    if ms:
+        _observe("llm_gpu_lock_ms", int(ms))
+        _observe("llm_gpu_lock_ms_max", int(ms), peak=True)
