@@ -26,15 +26,18 @@ import urllib.request
 import uuid
 from typing import Any, Callable
 
-from elasticlab.core import honeytokens
+from elasticlab.core import envcfg, honeytokens
+from elasticlab.core import llm as _llm
 from elasticlab.core.escalation import EscalationDecision
 from elasticlab.core.llm import base_url, model_name
 from elasticlab.contracts.schemas import (ActionType, Classification, EntityType, EscalationReason,
                      FailureKind, HOST_RE, Verdict)
 
-BACKLOG_THRESHOLD = int(os.environ.get("BACKLOG_THRESHOLD", "20"))
-CASE_TIMEOUT_FAST_S = float(os.environ.get("CASE_TIMEOUT_FAST_S", "90"))
-CASE_TIMEOUT_HUNT_S = float(os.environ.get("CASE_TIMEOUT_HUNT_S", "600"))
+# Faza 29: citite prin core/envcfg (o valoare invalida nu mai opreste importul; orchestratorul
+# refuza pornirea cu mesaj clar, codul 2).
+BACKLOG_THRESHOLD = envcfg.env_int("BACKLOG_THRESHOLD", 20, 0, 100_000)
+CASE_TIMEOUT_FAST_S = envcfg.env_float("CASE_TIMEOUT_FAST_S", 90.0, 1, 3600)
+CASE_TIMEOUT_HUNT_S = envcfg.env_float("CASE_TIMEOUT_HUNT_S", 600.0, 1, 7200)
 HEALTH_TIMEOUT_S = 5
 
 # Grava = escaladeaza direct sub restanta. Decis cu Tiberiu: doar critical.
@@ -47,6 +50,8 @@ NARRATIVE = {
                                    "Caz escaladat fara verdict de model.",
     FailureKind.CASE_TIMEOUT: "Plafonul de timp per caz a fost depasit. Caz escaladat fara verdict de model.",
     FailureKind.PROCESSING_ERROR: "Eroare la procesare. Caz escaladat fara verdict de model.",
+    FailureKind.DEFER_EXPIRED: "Amanat (bugetul de timp al ciclului) peste termenul permis de "
+                               "severitate. Caz escaladat fara verdict de model.",
     None: "Alerta grava in restanta: escaladata direct, fara model, ca sa nu astepte in coada.",
 }
 
@@ -107,6 +112,19 @@ def order_backlog(alerts: list[dict], criticality_of: Callable[[str], str | None
     return sorted(alerts, key=key)
 
 
+def severity_rank(alert: dict) -> int:
+    return _SEVERITY_RANK.get((_g(alert, "kibana.alert.severity") or "").lower(), -1)
+
+
+def order_priority(alerts: list[dict]) -> list[dict]:
+    """Faza 29: ordinea din fiecare ciclu = severitatea (critic intai), apoi varsta (cea mai veche
+    intai, dupa @timestamp). Sortare stabila: la egalitate ramane ordinea data. Pur."""
+    def key(a: dict):
+        ts = _g(a, "@timestamp")
+        return (-severity_rank(a), str(ts) if isinstance(ts, str) else "~")
+    return sorted(alerts, key=key)
+
+
 # --------------------------------------------------------------------------
 # Verdicte fara model
 # --------------------------------------------------------------------------
@@ -143,9 +161,17 @@ def run_with_timeout(fn: Callable[[], Any], timeout_s: float) -> Any:
     Firul blocat nu poate fi oprit din Python — il lasam sa se termine singur
     (e daemon, iar clientul LLM are oricum timeout propriu), rezultatul se ignora.
     Daca intre timp s-a cerut oprirea (STOP), asteptarea se abandoneaza cu Shutdown: un SIGTERM
-    nu asteapta pana la 600 s dupa un model (systemd ar trimite SIGKILL dupa 90 s)."""
+    nu asteapta pana la 600 s dupa un model (systemd ar trimite SIGKILL dupa 90 s).
+
+    Faza 29 (llm-fiabil): plafonul numara timpul de LUCRU al modelului, nu asteptarea la poarta
+    de concurenta spre GPU (core/llm.CaseClock): un caz care a stat la coada in spatele unei cereri
+    ramase de la cazul anterior nu mai pierde din plafonul lui. Asteptarea scutita e marginita la
+    inca un plafon (cel mult 2 x timeout_s in total). La depasire cazul e marcat abandonat: firul
+    ramas nu mai trimite cereri spre model (nici reincercari)."""
     box: dict = {}
     ctx = contextvars.copy_context()   # urma cazului (tracing) trebuie sa ajunga si in fir
+    clock = _llm.CaseClock()
+    ctx.run(_llm.CASE_CLOCK.set, clock)
 
     def target():
         try:
@@ -155,8 +181,9 @@ def run_with_timeout(fn: Callable[[], Any], timeout_s: float) -> Any:
 
     t = threading.Thread(target=target, daemon=True)
     t.start()
-    deadline = time.monotonic() + timeout_s
+    start = time.monotonic()
     while True:
+        deadline = start + timeout_s + min(clock.waited_s, timeout_s)
         left = deadline - time.monotonic()
         if left <= 0:
             break
@@ -164,8 +191,10 @@ def run_with_timeout(fn: Callable[[], Any], timeout_s: float) -> Any:
         if not t.is_alive():
             break
         if STOP.is_set():
+            clock.abandoned = True
             raise Shutdown()
     if t.is_alive():
+        clock.abandoned = True
         raise CaseTimeout(f"depasit {timeout_s:.0f}s")
     if "error" in box:
         raise box["error"]
@@ -179,10 +208,20 @@ def _fetch_json(url: str, timeout: float) -> dict:
 
 def llm_healthy(role: str, fetch: Callable[[str, float], dict] = _fetch_json) -> bool:
     """Endpoint-ul rolului raspunde SI are modelul configurat incarcat.
-    Prinde si tunelul cazut, si modelul lipsa de pe server."""
-    try:
-        data = fetch(base_url(role).rstrip("/") + "/models", HEALTH_TIMEOUT_S)
-        ids = {m.get("id") for m in data.get("data", []) if isinstance(m, dict)}
-        return model_name(role) in ids
-    except Exception:
-        return False
+    Prinde si tunelul cazut, si modelul lipsa de pe server.
+
+    Faza 29: se incearca lantul rolului (principalul, apoi rezerva locala daca e configurata);
+    un endpoint cu circuitul deschis sau vazut cazut de sonda se sare fara cerere. Principalul
+    care pica verificarea numara un esec in circuitul lui."""
+    for ep in _llm.chain(role):
+        if _llm.probe_down(ep) or _llm.breaker(ep).state == _llm.CircuitBreaker.OPEN:
+            continue
+        try:
+            data = fetch(ep.base.rstrip("/") + "/models", HEALTH_TIMEOUT_S)
+            ids = {m.get("id") for m in data.get("data", []) if isinstance(m, dict)}
+            if ep.model in ids:
+                return True
+        except Exception:
+            pass
+        _llm.breaker(ep).failure()
+    return False
