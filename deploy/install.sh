@@ -30,7 +30,7 @@
 #   rollback     oprirea cascadei invatate (fara sudo): data/cascade-off + T1_CASCADE=off; afiseaza
 #                comenzile omului pentru restul (unitati, chei, codul vechi). Optiuni: --systemd
 #                (OMUL, sudo: opreste soc-learn* si reporneste orchestratorul), --chei (OMUL, contul
-#                elastic: invalideaza cheile soc-learning-writer si soc-alert-tags).
+#                elastic: invalideaza cheile soc-learning-writer, soc-alert-tags si soc-alert-close).
 #   snapshot-test  OMUL, contul elastic: ruleaza politica soc-daily o data si restaureaza
 #                verdicts-history intr-o copie temporara (stearsa la final). La cerere.
 #
@@ -371,6 +371,13 @@ step_admin() {
       "critice_notificate": {"type": "long"}, "respinse": {"type": "long"},
       "pagini": {"type": "long"}, "trunchiat": {"type": "boolean"}}}}' \
     "soc-metrics: campurile ciclului, sondei, intrarii si cascadei mapate"
+  # faza 29 (autoinchidere): contoarele inchiderii automate din documentul type=cycle
+  ensure_fields soc-metrics '{"autoclose": {"properties": {"mode": {"type": "keyword"},
+      "eligible": {"type": "long"}, "would_close": {"type": "long"}, "closed": {"type": "long"},
+      "alerts_closed": {"type": "long"}, "failed": {"type": "long"}, "audit_errors": {"type": "long"},
+      "rollbacks": {"type": "long"}, "reopened_alerts": {"type": "long"},
+      "refused": {"type": "object", "dynamic": true}}}}' \
+    "soc-metrics: autoclose.* mapate"
 
   say "admin 4/4. Cheile API (create doar daca lipsesc din soc.env; scoped, fara delete/manage)"
   ensure_key soc-learning-writer ES_LEARNING_WRITER_API_KEY '{"learn": {"indices": [
@@ -393,6 +400,8 @@ step_admin() {
     '{"m": {"cluster": ["monitor", "monitor_snapshot", "read_slm"], "indices": []}}'
   admin_tags_key
   admin_reader_key
+  # faza 29 (autoinchidere): cheia inchiderii automate a alertelor (optionala; nu e in REQUIRED_KEYS)
+  admin_close_key
 
   say "admin: verificarea cheilor (apeluri fara efect)"
   check_keys || die "o cheie nu are drepturile asteptate (vezi mai sus)"
@@ -445,6 +454,61 @@ print(json.dumps(["feature_" + i + ".all" for i in out]))')
   printf '%s' "$enc" | set_env KIBANA_ALERT_TAGS_API_KEY
   enc=""
   ok "KIBANA_ALERT_TAGS_API_KEY adaugata (proba pe API-ul de etichete: 200)"
+}
+
+# faza 29 (autoinchidere). KIBANA_ALERT_CLOSE_API_KEY: DOAR schimbarea starii alertelor de securitate
+# (POST /api/detection_engine/signals/status: closed / open) si eticheta soc-decizie:auto-closed /
+# soc-decizie:redeschis (POST /api/detection_engine/signals/tags), folosita doar de
+# ops/kibana_close.py. Setul de privilegii (documentatia Elastic Security 9.x, "Manage alerts"):
+#   - cluster: niciunul;
+#   - index: read, write, maintenance, view_index_metadata pe .alerts-security.alerts-default si
+#     .internal.alerts-security.alerts-default-* (Kibana face update_by_query cu drepturile cheii);
+#     NIMIC pe .lists-* / .items-* / alti indici (nu umbla la exceptii sau liste);
+#   - Kibana, spatiul default: functia Alerts la "all" (securitySolutionAlerts*, din 9.4: "changing
+#     alert status, setting tags"); fara ea (Kibana 9.0-9.3) cea mai noua functie Security (siem*)
+#     la "all". NU se dau Rules / Exceptions (cheia nu poate crea sau schimba reguli).
+# Id-ul exact al functiei se ia din GET /api/features. Cheia se verifica printr-o cerere reala de
+# inchidere pe un id inexistent (0 alerte atinse) INAINTE de a fi scrisa in soc.env; refuzata ->
+# invalidata. Creata doar daca lipseste; nu porneste nimic (AUTONOMY_AUTO_CLOSE ramane off).
+admin_close_key() {
+  local priv kid enc code
+  if has_env KIBANA_ALERT_CLOSE_API_KEY; then note "KIBANA_ALERT_CLOSE_API_KEY exista in soc.env, neatinsa"; return 0; fi
+  adm GET "$KB/api/features"
+  [ "$ADM_CODE" = 200 ] || die "GET /api/features: HTTP $ADM_CODE"
+  priv=$(printf '%s' "$ADM_BODY" | "$PY" -c '
+import json, re, sys
+ids = [f.get("id", "") for f in json.load(sys.stdin)]
+def latest(pat):
+    m = [(int(r.group(1) or 1), i) for i in ids if (r := re.fullmatch(pat, i))]
+    return max(m)[1] if m else None
+x = latest(r"securitySolutionAlerts(?:V(\d+))?") or latest(r"siem(?:V(\d+))?")
+print(json.dumps(["feature_" + x + ".all"] if x else []))')
+  [ "$priv" != "[]" ] || die "nu gasesc functia Alerts / Security Solution in /api/features"
+  ok "privilegii Kibana alese pentru inchidere: $priv"
+  adm POST "$ES/_security/api_key" '{
+    "name": "soc-alert-close", "role_descriptors": {"close": {
+      "indices": [{"names": [".alerts-security.alerts-default", ".internal.alerts-security.alerts-default-*"],
+                   "privileges": ["read", "write", "view_index_metadata", "maintenance"]}],
+      "applications": [{"application": "kibana-.kibana", "privileges": '"$priv"',
+                        "resources": ["space:default"]}]}}}'
+  [ "$ADM_CODE" = 200 ] || die "cheia soc-alert-close: HTTP $ADM_CODE"
+  kid=$(printf '%s' "$ADM_BODY" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+  enc=$(printf '%s' "$ADM_BODY" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["encoded"])')
+  ADM_BODY=""
+  # Proba: aceeasi forma ca ops/kibana_close.py (inchidere restransa la id-uri), pe un id inexistent.
+  code=$(withkey "$enc" -o /dev/null -w '%{http_code}' -X POST "$KB/api/detection_engine/signals/status" \
+           -H 'kbn-xsrf: soc' -H 'Content-Type: application/json' -H 'elastic-api-version: 2023-10-31' \
+           --data-binary '{"status": "closed", "conflicts": "proceed", "reason": "automated_closure", "query": {"bool": {"filter": [{"ids": {"values": ["soc-proba-inexistent"]}}, {"term": {"kibana.alert.workflow_status": "open"}}]}}}') \
+    || code=000
+  if [ "$code" != 200 ]; then
+    adm DELETE "$ES/_security/api_key" "{\"ids\": [\"$kid\"]}" || true
+    die "cheia de inchidere Kibana refuzata la proba (HTTP $code; privilegii $priv); cheia a fost invalidata.
+         HTTP 400 = Kibana nu accepta campul reason: pune KIBANA_ALERT_CLOSE_REASON= (gol) in soc.env si
+         sterge \"reason\" din proba; 403 = privilegiile (GET /api/features). Apoi ruleaza din nou."
+  fi
+  printf '%s' "$enc" | set_env KIBANA_ALERT_CLOSE_API_KEY
+  enc=""
+  ok "KIBANA_ALERT_CLOSE_API_KEY adaugata (proba pe API-ul de stare: 200; AUTONOMY_AUTO_CLOSE ramane cum e)"
 }
 
 # Cheia de citire larga (ES_READER_API_KEY) primeste citire si pe indicii creati dupa ea
@@ -1145,6 +1209,8 @@ step_rollback() {
   say "rollback 1. Oprirea cascadei (fara sudo; efect de la ciclul urmator, fara repornire)"
   install -d -m 750 "$LAB/data" && touch "$KILL_FILE" && ok "data/cascade-off pus"
   printf 'off' | set_env T1_CASCADE && ok "T1_CASCADE=off in soc.env (efect la urmatoarea repornire)"
+  # faza 29 (autoinchidere): oprirea de urgenta a inchiderii automate (efect de la cazul urmator)
+  touch "$LAB/data/autonomy-auto-close.disabled" && ok "data/autonomy-auto-close.disabled pus (inchiderea automata oprita)"
 
   say "rollback 2. Bucla de invatare (unitatile soc-learn*)"
   if [ "$do_systemd" = 1 ]; then
@@ -1162,17 +1228,17 @@ step_rollback() {
     note "OMUL, cu sudo: bash deploy/install.sh rollback --systemd   (opreste soc-learn*, reporneste orchestratorul)"
   fi
 
-  say "rollback 3. Cheile cascadei (soc-learning-writer, soc-alert-tags)"
+  say "rollback 3. Cheile cascadei si a inchiderii automate (soc-learning-writer, soc-alert-tags, soc-alert-close)"
   if [ "$do_keys" = 1 ]; then
     adm_login
-    for name in soc-learning-writer soc-alert-tags; do
+    for name in soc-learning-writer soc-alert-tags soc-alert-close; do
       # Invalidarea dupa nume e idempotenta (a doua oara: 0 chei invalidate).
       adm DELETE "$ES/_security/api_key" "{\"name\": \"$name\"}"
       [ "$ADM_CODE" = 200 ] || die "invalidarea cheii $name: HTTP $ADM_CODE"
       n=$(printf '%s' "$ADM_BODY" | "$PY" -c 'import json,sys; print(len(json.load(sys.stdin).get("invalidated_api_keys", [])))')
       ok "cheia $name: $n invalidate"
     done
-    del_env ES_LEARNING_WRITER_API_KEY; del_env KIBANA_ALERT_TAGS_API_KEY
+    del_env ES_LEARNING_WRITER_API_KEY; del_env KIBANA_ALERT_TAGS_API_KEY; del_env KIBANA_ALERT_CLOSE_API_KEY
     ok "cheile scoase din soc.env (reporneste orchestratorul si label_ui)"
   else
     note "cheile raman valabile (cascada oprita nu le foloseste). Invalidare, OMUL cu contul elastic:"

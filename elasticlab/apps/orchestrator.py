@@ -1078,6 +1078,8 @@ def _run_loop(args) -> int:
                 doc[k] = int(stats[k])
         if "cascade" in stats:
             doc["cascade"] = stats["cascade"]           # faza 24: pasii cascadei in acest ciclu
+        if "autoclose" in stats:
+            doc["autoclose"] = stats["autoclose"]       # faza 29 (autoinchidere): inchideri / umbra / esecuri
         if "intake" in stats:
             doc["intake"] = stats["intake"]          # faza 26: contabilitatea intrarii
             doc["flood_cases"] = int(stats.get("flood_cases", 0))
@@ -1199,6 +1201,26 @@ def _on_tier2_summary(msg: RezumatTier2) -> None:
     if LEARNING is not None:
         writer.set_bucket_tier2(LEARNING, msg.bucket_id, summary=msg.summary, chain_id=msg.chain_id,
                                 at=msg.at)
+
+
+# faza 29 (autoinchidere): inchiderea automata in Kibana a benignelor clare (ops/kibana_close.py,
+# core/autonomy.py). AUTONOMY_AUTO_CLOSE=off (implicit) -> nimic; shadow sau SHADOW_MODE=true -> doar
+# auditul "would_close"; on + autonomie castigata + fara fisier de oprire -> inchidere reala.
+_AUTOCLOSER = None
+
+
+def _autoclose(cdec, v, esc, failure, members, k, rule, stats) -> None:
+    global _AUTOCLOSER
+    try:
+        from elasticlab.ops import kibana_close
+        if _AUTOCLOSER is None:
+            _AUTOCLOSER = kibana_close.AutoCloser(audit_es=WRITER, learning_es=LEARNING)
+        _AUTOCLOSER.check_demotions(stats=stats)      # rollback la retrogradarea modelului (rar)
+        _AUTOCLOSER.handle(cdec=cdec, verdict=v, escalate=bool(esc.escalate), failed=failure is not None,
+                           members=members, sample_key=k, rule=rule, stats=stats)
+    except Exception as e:  # noqa: BLE001 — efect secundar: verdictul si auditul sunt deja scrise
+        _side_error("autoclose")
+        print(f"  [autoinchidere] {_err(e)}", flush=True)
 
 
 BUS.subscribe("tier2.caz", _on_tier2_case)
@@ -1371,6 +1393,9 @@ def process_alerts(alerts: list[dict], seen: BoundedSeen, stats: dict | None = N
                     except Exception as e:  # noqa: BLE001 — grupul/eticheta sunt efecte secundare
                         _side_error("cascade_publish")
                         print(f"  [cascada] decizia nu a ajuns pe magistrala: {_err(e)}", flush=True)
+                # faza 29 (autoinchidere): verdictul e scris; inchiderea automata in Kibana (implicit
+                # off; umbra = doar audit "would_close"). Esecul ei nu strica ciclul, se numara.
+                _autoclose(cdec, v, esc, failure, members, k, rule, stats)
                 if stats is not None:
                     stats["total"] += 1
                     stats["escalated"] += int(esc.escalate)
