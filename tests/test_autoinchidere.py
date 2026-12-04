@@ -487,8 +487,8 @@ def test_label_ui_vot_de_atac_pe_grup_cheama_rollback(monkeypatch):
     c.post(f"/b/{G.B1}/label", data={"label": "benign", "csrf": csrf})
     assert calls == []
     c.post(f"/b/{G.B1}/label", data={"label": "attack", "csrf": csrf})
-    assert demotions == [("executie_web", G.B1, "attack")]            # retrogradarea ramane
-    assert calls == [{"label": "attack", "actor": "operator", "bucket_id": G.B1}]
+    assert demotions == [("executie_web", G.B1, "escalate")]          # retrogradarea ramane (faza 29: eticheta normalizata)
+    assert calls == [{"label": "escalate", "actor": "operator", "bucket_id": G.B1}]
 
 
 def test_label_ui_eticheta_de_atac_pe_verdict_cheama_rollback(monkeypatch):

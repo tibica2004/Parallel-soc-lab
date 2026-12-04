@@ -35,7 +35,7 @@ from pathlib import Path
 from elasticlab.contracts.autonomy import (AutonomyDecision, AutonomyKind, AutonomyMode,
                                            AutonomyOutcome, AutonomyReason, ClosePath,
                                            EarnedEvidence)
-from elasticlab.core import stats
+from elasticlab.core import feedback_stats, stats
 from elasticlab.core.executor import MIN_LABELS, MIN_PRECISION
 
 MODES = {m.value: m for m in AutonomyMode}
@@ -201,22 +201,22 @@ def system_dropped(doc: Mapping) -> bool:
 
 
 def drop_precision(docs: Iterable[Mapping]) -> tuple[int, int]:
-    """ADAPTORUL (agentul 1 il inlocuieste): precizia clasei benign/Drop pe grupurile unui pipeline,
-    din etichetele UMANE (consensul final al grupului). (corecte, judecate): judecate = grupuri cu
-    decizie umana pe care sistemul le-a lasat drept benign; corecte = omul a spus benign/Drop.
+    """Precizia clasei Drop pe grupurile unui pipeline, din etichetele UMANE (consensul final al
+    grupului). (corecte, judecate): judecate = grupuri cu decizie umana pe care sistemul le-a lasat
+    drept Drop; corecte = omul a spus tot Drop. O eticheta Investigate conteaza ca greseala.
 
-    PUNCT DE LEGARE: cand agentul 1 expune precizia pe clasa (Escalate/Drop/Investigate), corpul
-    functiei devine apelul ei pentru clasa Drop; semnatura (docs -> (corecte, judecate)) ramane."""
-    ok = n = 0
+    Faza 29 (integrare): calculul e `feedback_stats.class_precision` (agentul 1, 3 decizii); aici se
+    construiesc doar perechile (decizia omului, decizia sistemului)."""
+    pairs = []
     for d in docs:
         cons = d.get("consensus")
         if cons not in DROP_LABELS and cons not in ATTACK_LABELS:
-            continue
+            continue                       # tie / none / necunoscut: nu intra la masurare
         if not system_dropped(d):
             continue
-        n += 1
-        ok += int(cons in DROP_LABELS)
-    return ok, n
+        pairs.append((cons, "drop"))
+    r = feedback_stats.class_precision(pairs, decision="drop")
+    return int(r["correct"]), int(r["n"])
 
 
 def drop_evidence(docs: Iterable[Mapping], now: datetime, *, demoted: bool = False,
