@@ -20,13 +20,18 @@ ce a ramas de facut e in `DE_FACUT.md`.
   fost sterse pe 2026-11-26; tot ce le priveste (`deploy/web-prod/`, `deploy/benign-gen/`, harness-ul,
   scenariile) e pastrat, dar NU se poate rula pana la integrarea unei tinte.
 - **Productia** (`~/lab` pe es-node-1) ruleaza codul final al fazei 28 (main @ ac2ff41) din 2026-12-02:
-  omul a rulat `deploy/install.sh`, inclusiv `admin`. Faza 29 NU e inca pe gazda (ordinea pasilor:
-  `docs/pasi/pas-29.md`). Pe 2026-12-02 s-a gasit orchestratorul in bucla `TabError` din 2026-11-18
+  omul a rulat `deploy/install.sh`, inclusiv `admin`. Fazele 29 si 30 NU sunt inca pe gazda (ordinea
+  pasilor: `docs/pasi/pas-29.md`, apoi `docs/pasi/pas-30.md`). Pe 2026-12-02 s-a gasit orchestratorul in bucla `TabError` din 2026-11-18
   (`~/lab/orchestrator.py` editat de mana; ultimul ciclu bun 2026-11-21 06:48); la repornire, restanta
   de 268 de alerte, iar 214 din cele 220 de verdicte `no_model` au fost alerte critice escaladate prin
   proiectare (`docs/pasi/pas-29-llm-fiabil.md`). Nu se editeaza `~/lab` de mana.
-- **Plasa de siguranta automata** sunt testele unitare (`make check`, CI; 2759 trecute, 1 sarit la faza
-  29). Portile cu atacuri reale nu au rulat pe codul final (nici pe faza 28, nici pe 29): vezi "Limitari".
+- **Plasa de siguranta automata** sunt testele unitare (`make check`, CI; 2851 trecute, 2 sarite la faza
+  30) si proba ModSecurity in Docker (`deploy/targets/waf/proba-docker.sh`). Portile cu atacuri reale nu
+  au rulat pe codul final (nici pe faza 28, 29 sau 30): vezi "Limitari".
+- **Faza 30** (curatenie si datorii, `docs/pasi/pas-30.md`): 40 de fisiere subtiri sterse, regula de
+  importuri fara exceptii, gazdele monitorizate din `config/targets.yml` (`monitored:`),
+  `WAF_BLOCKABLE_NETS`, lacatul GPU intre procese, eticheta `de-investigat`, retentia `data/tier3/`,
+  metrica "prima privire pe caz", shellcheck pe toate scripturile, langgraph 1.2.14.
 
 ## Arhitectura, intr-un ecran
 
@@ -59,18 +64,19 @@ Pachetul `elasticlab/` e un monolit modular; cine are voie sa importe pe cine e 
 | Strat | Rol |
 |---|---|
 | `contracts/` | granita Pydantic: verdicte, cazuri, actiuni, mesaje, autonomie, reguli WAF (enumerari inchise, `extra="forbid"`) |
-| `core/` | cod determinist comun: politici, escaladare, executor dry-run, prompturi, puncte de decizie, clasificator, controlor, autonomia castigata, amanarea, lantul LLM local |
+| `core/` | cod determinist comun: politici, escaladare, executor dry-run, prompturi, puncte de decizie, clasificator, controlor, autonomia castigata, amanarea, lantul LLM local si lacatul GPU, gazdele monitorizate |
 | `intake/` | adaptorul de intrare: grupare, potop, clase critice |
 | `tier1/`, `tier2/`, `tier3/` | triaj + cascada; investigatie; programat (incidente, reguli, vanatoare, invatare, reguli WAF) |
 | `store/`, `bus/` | scriitorul unic si citirea ES (inclusiv `soc-waf-rules`); magistrala (in proces; RabbitMQ optional) |
 | `ops/` | sanatate si metrici: absenta/integritate, sonda LLM, rata FP, readiness, notificari, etichete Kibana; inchiderea alertelor, tintele, livrarea WAF |
 | `extras/` | N-day, analiza statica, expunere WordPress, generatorul benign |
 | `eval/` | harness, scenarii, regresie, ablatie, suita de injectie, constructia etichetelor umane |
-| `apps/` | punctele de intrare: `orchestrator`, `label_ui` (+ paginile `waf_ui`, `label_ui_approvals`) |
+| `apps/` | punctele de intrare: `orchestrator`, `label_ui` (+ paginile `waf_ui`, `label_ui_approvals`), `tier3_cli` |
 
-Fisierele `*.py` din radacina (`orchestrator.py`, `tier3.py`, `label_ui.py`, ...) sunt fisiere subtiri:
-ruleaza sau aliaza modulul din pachet cu acelasi nume (`elasticlab/_compat.py`). Le folosesc
-ExecStart-urile, Makefile-ul si testele.
+Cele 15 fisiere `*.py` ramase in radacina (`orchestrator.py`, `tier3.py`, `label_ui.py`, ...) sunt
+fisiere subtiri pentru scripturile pornite pe nume (ExecStart, Makefile, CI, `poarta.sh`, comenzi
+documentate); lista si motivul in `elasticlab/_compat.py`. Restul modulelor se pornesc cu
+`python -m elasticlab.<...>`; codul si testele importa doar din `elasticlab.*`.
 
 ## Principiile nenegociabile
 
@@ -164,7 +170,9 @@ make audit                  # vulnerabilitati cunoscute in requirements.lock (ce
 
 Fara `make`: `ES_API_KEY=x venv/bin/python -m pytest -q tests`, `venv/bin/lint-imports`,
 `ES_API_KEY=x venv/bin/python prompts.py --check`. CI (`.github/workflows/ci.yml`, Python 3.12) ruleaza
-aceleasi comenzi plus `shellcheck` pe scripturile de instalare, fara niciun secret.
+aceleasi comenzi plus `shellcheck` pe toate scripturile din `deploy/` (bash / sh dupa shebang), fara
+niciun secret. Proba WAF reala (Docker, ModSecurity 2.9.7 + CRS 3.3.5, aceleasi versiuni ca Srv-Web1):
+`PY=venv/bin/python bash deploy/targets/waf/proba-docker.sh`.
 
 **Dezvoltare.** Uneltele care nu intra in venv-ul de productie: `pip install import-linter==2.17 pip-audit`.
 Dependintele directe sunt in `requirements.txt`, inchiderea tranzitiva fixata in `requirements.lock`;
@@ -326,6 +334,15 @@ detectiile native nu asteapta. In `soc-metrics type=cycle`: `llm_available`, `de
 | `LLM_DEFER`, `LLM_DEFER_SLA_PCT`, `LLM_DEFER_MAX`, `CYCLE_BUDGET_S` | `on`, 50, 500, 600 | amanarea si bugetul ciclului |
 | `ABSENCE_DEGRADED_STREAK` | 2 | cicluri fara model -> pagina "degradat" |
 
+**Variabile noi (faza 30)**, optionale (`soc.env.example`, `docs/pasi/pas-30.md`):
+
+| Variabila | Implicit | Ce face |
+|---|---|---|
+| `TIER3_RETENTION_DAYS` | 30 | retentia fisierelor din `data/tier3/`; 0 = oprit |
+| `WAF_BLOCKABLE_NETS` | gol | retele private blocabile pe IP (ex. `10.10.0.0/24`); retelele proprii sunt refuzate |
+| `LLM_GPU_SLOTS`, `LLM_GPU_LOCK` | 1, `data/llm-gpu.lock` | lacatul GPU intre procese; 0 = fara lacat |
+| `config/targets.yml`: `monitored:`, `own_nets:` | lipsa = web-prod | gazdele monitorizate (senzori, IP-uri, absenta); retelele proprii |
+
 **Unde sta starea**
 
 | Unde | Ce |
@@ -341,17 +358,18 @@ detectiile native nu asteapta. In `soc-metrics type=cycle`: `llm_available`, `de
 
 - **Portile cu atacuri reale nu au rulat pe codul final si nu pot rula** pana cand o tinta e integrata
   (Srv-Web1 exista, dar fara agent/senzori confirmati si cu scenariile scrise pentru `web-prod`). Faza 29
-  are poarta DATORATA: trei decizii, amanarea si ordinea cazurilor, rezerva, autoinchiderea. Ultima
+  are poarta DATORATA: trei decizii, amanarea si ordinea cazurilor, rezerva, autoinchiderea; faza 30:
+  `_id` determinist LENT, lacatul GPU, `monitored:` la activare. Ultima
   poarta trecuta: 2026-11-17, pe faza 22 (fast 4/4, dev recall 8/8 cu 1-2 FP, validare 8/8, injectie 4/4, suita 48/48; `results/README.md`). Schimbarile de dupa
   (lista in `DE_FACUT.md`, sectiunea 2) sunt acoperite doar de teste unitare.
-- **Faza 29 e neverificata pe gazda**: proba cheii de inchidere pe Kibana 9.5.1, regulile WAF pe
-  versiunea tintei (ModSecurity 2.9.7, CRS 3.3.5; configtest real doar intr-un container cu 2.9.11 /
-  CRS 3.3.7), preambulul never_block, livrarea SSH. Intarirea din faza 28 (unitatile schimbate, paza
+- **Fazele 29 si 30 sunt neverificate pe gazda**: proba cheii de inchidere pe Kibana 9.5.1, livrarea SSH
+  si canarul pe Srv-Web1. Regulile WAF sunt probate in Docker pe versiunile tintei (ModSecurity 2.9.7,
+  CRS 3.3.5: 97/97, inclusiv preambulul never_block), nu pe tinta. Intarirea din faza 28 (unitatile schimbate, paza
   unitatilor programate, scrierea conditionata pe `soc-cases`, masuratorile noi din urme si metrici): verificata doar prin teste unitare si printr-un
   ciclu al orchestratorului rulat capat la capat pe un Elasticsearch FALS (`tests/test_capat_la_capat.py`);
   lista exacta, inclusiv defectele gasite si nereparate, in `docs/pasi/pas-28.md`.
 - **Verdictul are `_id` determinist** din faza 29 (o reluare il inlocuieste, nu il dubleaza; un verdict
-  etichetat de om ramane); constatarile Tier 2 lente nu au inca. Un caz care nu se poate inregistra deloc primeste, dupa `RECORD_MAX_RETRIES` incercari, un verdict minim scris de cod
+  etichetat de om ramane); din faza 30 si constatarile lente (LENT). Un caz care nu se poate inregistra deloc primeste, dupa `RECORD_MAX_RETRIES` incercari, un verdict minim scris de cod
   (undetermined + escalate_human).
 - **Indicii si cheile de baza nu se creeaza din script**: `ES_API_KEY`, `ES_READER_API_KEY`,
   `ES_WRITER_API_KEY`, cheile nday (`ES_VULNS_/INCIDENTS_/METRICS_WRITER_API_KEY`), `KIBANA_TIER3_API_KEY`
@@ -360,12 +378,13 @@ detectiile native nu asteapta. In `soc-metrics type=cycle`: `llm_available`, `de
   refac dupa `docs/pasi/pas-01.md` si `deploy/kibana/tier3_access.py`; `install.sh verify` spune ce lipseste.
 - **Cascada invatata nu a vazut date reale** si nu poate activa niciun model fara setul de aur (cel putin
   50 + 50 etichete umane); ramane in umbra.
-- **Atacatorul din laborator (10.10.0.220) nu se poate bloca pe IP prin WAF**: `contracts/waf.py`
-  refuza IP-urile private (propunerea `WAF_BLOCKABLE_NETS` asteapta decizia omului, `DE_FACUT.md`).
+- **Atacatorul din laborator (10.10.0.220) se blocheaza pe IP prin WAF doar daca omul pune**
+  `WAF_BLOCKABLE_NETS=10.10.0.0/24` (faza 30; implicit gol). Venit prin IP-ul flotant (retea proprie,
+  172.30.6.0/24) nu se poate bloca pe IP.
 - **Autonomia nu are inca date**: nicio inchidere sau regula nu poate fi "castigata" fara >= 50 de
   etichete umane pe pipeline / reguli; rezerva locala (qwen3:8b) nu e masurata pe setul de aur.
-- **Un singur model principal, local, pe un GPU administrat de altcineva** (poarta de concurenta doar in
-  orchestrator, nu si fata de harness / OpenClaw); **fara copie off-host** (backup si snapshot pe
+- **Un singur model principal, local, pe un GPU administrat de altcineva** (lacatul GPU din faza 30
+  acopera procesele de pe es-node-1, nu si OpenClaw, care e pe alta gazda); **fara copie off-host** (backup si snapshot pe
   discul lui es-node-1); **un singur host monitorizat si un set mic de scenarii** (14 + 8 + 4).
 - **Notele umane ajung in contextul Tier 1** in afara blocului de telemetrie neincrezatoare
   (`docs/pasi/REZUMAT.md`, sectiunea 7, cu ce compenseaza fiecare limitare).
@@ -381,7 +400,7 @@ mai multe hosturi monitorizate.
 | Unde | Ce |
 |---|---|
 | `elasticlab/`, `*.py` din radacina | codul (vezi "Arhitectura") si fisierele subtiri |
-| `config/targets.yml` | tintele WAF (faza 29) |
+| `config/targets.yml` | tintele WAF (faza 29), gazdele monitorizate si retelele proprii (faza 30) |
 | `config/pipelines.yml`, `prompts/`, `kb/`, `detections/`, `static/semgrep/`, `templates/` | pipeline-urile cascadei; prompturile versionate; baza de cunostinte; fisele detectiilor; regulile Semgrep; sablonul interfetei |
 | `deploy/` | `install.sh`, unitatile systemd ale es-node-1, `kibana/`, `es-node-1/soc-fw.nft`; `targets/waf/` (scriptul si instalarea WAF pe tinte); `web-prod/` si `benign-gen/` pentru refacerea gazdelor-tinta; `poarta.sh` (portile, cand exista tinte) |
 | `scenarios*.yml` | scenariile harness-ului (cer web-prod) |

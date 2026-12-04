@@ -1,6 +1,6 @@
 # DE_FACUT — singura lista de puncte deschise
 
-Stare la 2026-12-04. Aici ajunge tot ce nu e terminat; istoricul (ce s-a facut, cand si de ce) e in
+Stare la 2026-12-04 (dupa faza 30). Aici ajunge tot ce nu e terminat; istoricul (ce s-a facut, cand si de ce) e in
 `docs/faze.md`, `docs/pasi/stare.md` si `docs/pasi/de-facut-2026-11.md` (lista veche, inghetata).
 Se bifeaza pe masura ce se termina. Regulile raman cele din `CLAUDE.md`: orice regresie la poarta =
 oprire si raport; comenzile pe hosturi le ruleaza sau le aproba omul; shadow mode ramane pornit.
@@ -8,7 +8,8 @@ oprire si raport; comenzile pe hosturi le ruleaza sau le aproba omul; shadow mod
 Productia (`~/lab` pe es-node-1) ruleaza codul final al fazei 28 (main @ ac2ff41) din 2026-12-02: omul a
 rulat `deploy/install.sh`, inclusiv `admin` (`soc-buckets`, `soc-learning-audit`,
 `ES_LEARNING_WRITER_API_KEY`, `KIBANA_ALERT_TAGS_API_KEY` exista). Faza 29 (ramura `faza-29-integrare`)
-NU e inca pe gazda: ordinea pasilor si activarea sunt in `docs/pasi/pas-29.md`. In fiecare sectiune,
+NU e inca pe gazda: ordinea pasilor si activarea sunt in `docs/pasi/pas-29.md`. Faza 30 (curatenie si
+datorii de cod, 2026-12-04) e pe GitHub main odata cu faza 29: `docs/pasi/pas-30.md`. In fiecare sectiune,
 punctele sunt in ordinea prioritatii.
 
 ## 1. Securitate si igiena pe gazda (omul, es-node-1)
@@ -31,10 +32,11 @@ punctele sunt in ordinea prioritatii.
 - [ ] `es_clients_v4` din `soc-fw.nft` listeaza inca IP-urile masinilor sterse (192.168.10.138, .150):
       de inlocuit cu tintele reale (Srv-Web1 192.168.10.170) la onboarding; 8220 e deschis doar pentru
       192.168.10.0/24 (Srv-DB si Srv-CA sunt pe alte subretele).
-- [ ] Jurnalele Docker `json-file` fara `max-size` (Elasticsearch, Kibana): de pus `max-size` /
-      `max-file` in `docker-compose.yml` sau in `/etc/docker/daemon.json`, apoi recrearea containerelor.
-- [ ] `data/tier3/` nu se curata niciodata (8848 de fisiere): o retentie (ex. 30 de zile) in cod sau
-      un timer de curatenie.
+- [ ] Jurnalele Docker `json-file` fara `max-size`: `docker-compose.yml` are rotatia din faza 30 (50 MB x 5,
+      comprimat); ramane recrearea containerelor intr-o fereastra planificata:
+      `cd ~/lab && docker compose up -d --force-recreate es01 kibana`.
+- [x] `data/tier3/` nu se curata niciodata: retentie in cod din faza 30 (`TIER3_RETENTION_DAYS`, implicit 30;
+      prima rulare soc-tier3 sterge restanta, ~8800 de fisiere).
 - [ ] Fisiere neurmarite in `~/lab`: `*.bak*`, `orchestrator.py.save` (din editarea de mana care a dus
       la bucla TabError), `soc.env.pre-3c`. Omul decide; copiile cu secrete se muta in `~/lab-backups/`
       (600) sau se sterg. Tot atunci: stash-ul pus de `install.sh checkout` (`~/lab-backups/checkout-<data>/`).
@@ -54,7 +56,8 @@ punctele sunt in ordinea prioritatii.
       101; timpul alertei (faza 25); intrarea cu grupare (faza 26, oprita implicit: `SOC_PIPELINE=legacy`);
       cascada (faza 24, in umbra); faza 29: trei decizii (pasii 2-3 ai cascadei, motive noi, gravitatea
       cazului), amanarea si ordinea cazurilor (severitate, apoi varsta: alt acces la locurile Tier 2),
-      rezerva locala, `_id` determinist, inchiderea automata. Nu poate rula pana nu exista o tinta integrata
+      rezerva locala, `_id` determinist, inchiderea automata; faza 30: `_id` determinist LENT, lacatul GPU
+      intre procese, `monitored:` la activare. Nu poate rula pana nu exista o tinta integrata
       (sectiunea 4). De rulat de 3 ori (`deploy/poarta.sh fast dev validation injection suita`), FP raportat
       ca interval; inainte de orice `on` din sectiunea 3.
 - [ ] Setul de aur: cel putin 50 attack + 50 benign (= 50 Escalate + 50 Drop) etichetate de om, deci
@@ -116,20 +119,22 @@ Tintele noi exista (2026-12-04) dar nu sunt integrate in SOC. Refacerea vechilor
       `soc.waf_apply`, tuning-ul CRS, cheia `~/.ssh/soc-waf-push`, `deploy/targets/waf/install.sh`,
       known_hosts verificat, canarul (gol -> log -> deny), motorul On, apoi `enabled: true` in
       `config/targets.yml`.
-- [ ] **Atacatorul nu se poate bloca pe IP**: `contracts/waf.py` refuza IP-urile private, deci si
-      10.10.0.220. Decizia omului: propunerea `WAF_BLOCKABLE_NETS` (lista explicita de retele de laborator
-      blocabile, implicit goala) sau acceptarea limitei (atunci WAF-ul blocheaza doar pe cale / argument /
-      User-Agent in laborator).
-- [ ] Ce presupune inca web-prod (`docs/pasi/pas-29-waf-livrare.md`, sectiunea 8): `data/targets-absent`
-      (un singur comutator, nu per tinta), verificarile din `absence_check`, `WEB_PROD_HOST`,
-      `SOC_READER_TARGET`, backup-ul, `WP_SELF_IPS`, numele fix `web-prod` (MONITORED_HOST, risk,
-      sweep-uri, regula EQL comportamentala, N-day, inventarul WP, whitelist, acoperire) -> din mediu sau
-      din `config/targets.yml`. Senzorii (Suricata, AIDE, YARA, auditd, canar, SBOM, honeytokens) de reluat
-      pe Srv-Web1..3; scenariile harness-ului de adaptat.
-- [ ] Pe tinta reala (Ubuntu: ModSecurity 2.9.7, CRS 3.3.5): configtest pe toate sabloanele,
-      `ctl:ruleRemoveById=9290000-9299989` din preambul (alternativa `ruleRemoveByTag=soc-waf`), regula
-      senzorului 9299998 (regula Kibana `soc-modsec-anomaly` sa nu taca), `CRS_SCANNER_TOKENS`,
-      `SecDataDir`, includerea pachetului DUPA CRS, `SecRuleUpdateActionById 200002/200003/200004`.
+- [ ] **Atacatorul pe IP**: faza 30 a adus `WAF_BLOCKABLE_NETS` (implicit gol = niciun IP privat blocat).
+      Decizia omului: `WAF_BLOCKABLE_NETS=10.10.0.0/24` in soc.env, apoi `python -m elasticlab.ops.targets
+      retele`. De verificat in OpenStack prefixele /24 presupuse pentru Srv-DB / Srv-CA din `own_nets`.
+- [x] Numele / IP-urile `web-prod` din cod vin din `config/targets.yml` (faza 30: `monitored:`,
+      `elasticlab/core/monitored.py`; implicit web-prod, variabilele vechi din mediu au prioritate);
+      `absent: true` per gazda, `data/targets-absent` ramane global.
+- [ ] Activarea `monitored:` la integrarea Srv-Web1: `host.name` real din Fleet, senzorii instalati efectiv,
+      scoaterea `MONITORED_HOST` / `WP_SELF_IPS` / `CANARY_HOST` din soc.env, reimportul regulii
+      `soc-webprod-new-outbound`, apoi poarta. Raman pe web-prod: gate-ul soc-reader, backup-ul
+      (`/var/backups/web-prod`), harness-ul (`WEB_PROD_HOST`, scenariile), ipoteza din `tier3/hunt.py`
+      (prompt). Senzorii (Suricata, AIDE, YARA, auditd, canar, SBOM, honeytokens) de reluat pe Srv-Web1..3.
+- [x] ModSecurity 2.9.7 / CRS 3.3.5 probat in Docker pe aceleasi versiuni ca Srv-Web1
+      (`deploy/targets/waf/proba-docker.sh`, 97/97, faza 30): configtest pe toate sabloanele,
+      `ruleRemoveById`, senzorul 9299998, `CRS_SCANNER_TOKENS`, `SecDataDir`, `SecRuleUpdateActionById`,
+      ordinea includerii, revenirea la pachet invalid. Ramane pe Srv-Web1: canarul (pas-29-waf-livrare 5.8)
+      si calea SSH (`from=`, comanda fortata).
 - [ ] Onboarding Srv-Web2 / Srv-Web3 (exemplele comentate din `config/targets.yml`); Srv-DB si Srv-CA:
       ce senzori si ce telemetrie (nu au WAF).
 - [ ] Fals pozitivele zilnice: `lsb_release` (regula Reverse shell), `soc-wp-update.py` la 02:00,
@@ -140,25 +145,25 @@ Tintele noi exista (2026-12-04) dar nu sunt integrate in SOC. Refacerea vechilor
 
 ## 5. Datorii de cod (nu blocheaza productia)
 
-- [ ] Eticheta Kibana separata pentru motivele `investigate` (azi primesc "atac-probabil", `ops/kibana_tags.py`).
-- [ ] `_id` determinist si pentru constatarile Tier 2 lente (LENT).
-- [ ] Lacat GPU intre procese (orchestrator / harness / OpenClaw): poarta de concurenta e doar in orchestrator.
+- [x] Eticheta Kibana separata pentru motivele `investigate`: `soc-decizie:de-investigat` (faza 30).
+- [x] `_id` determinist si pentru constatarile LENT (faza 30; poarta datorata, sectiunea 2).
+- [x] Lacat GPU intre procese (faza 30: `LLM_GPU_SLOTS=1`, `data/llm-gpu.lock.<i>`); OpenClaw ramane
+      neacoperit (alta gazda: nu-l rula in timpul harness-ului).
 - [ ] Migrarea optionala a etichetelor vechi `attack` / `benign` din soc-buckets (nu e necesara: se citesc cu traducere).
-- [ ] `install.sh checkout` reluat dupa o oprire la jumatate: stash-ul e notat doar in primul director de copii.
-- [ ] Intrarile vechi din `LABEL_UI_USERS` (`nume:sare:hash`, 200 000 de iteratii) merg in continuare, dar
-      nu se re-hash-uiesc singure: de regenerat cu `python3 label_ui.py --hash-parola NUME` (600 000).
-- [ ] Timpul pana la prima privire pe caz, impartit pe severitate, cu p95 si numarul de termene depasite
-      (`ops/metrics.py`): coada din `/cases` arata termenul, dar metrica zilnica nu il masoara inca.
-- [ ] `ops/readiness.py`, criteriul c5, nu numara alertele `unit_stale` (faza 29 a adaugat
-      `orchestrator_failing` si `orchestrator_degraded`).
-- [ ] Fisierele subtiri din radacina (`orchestrator.py`, `fast_path.py`, ... 55 in total,
-      `elasticlab/_compat.py`): toate au inca un folosit (ExecStart, Makefile sau teste care importa pe
-      numele vechi). Se scot cand testele trec pe `elasticlab.*`.
-- [ ] O exceptie listata la regula de importuri: `tier3.tier3 -> apps.orchestrator`
-      (`tests/test_importuri_faza24.py`, `docs/faza-24-importuri.md`).
+- [x] `install.sh checkout` reluat dupa o oprire la jumatate (faza 30: `~/lab-backups/checkout-in-curs.txt`).
+- [ ] Intrarile vechi din `LABEL_UI_USERS` (200 000 de iteratii): din faza 30 semnalate la pornire si
+      administratorilor; regenerarea ramane la om: `python3 label_ui.py --hash-parola NUME` (600 000).
+- [x] Timpul pana la prima privire pe caz pe severitate, p50/p95, termene depasite (faza 30:
+      `case_first_look_*` in soc-metrics `tier=all`).
+- [x] `ops/readiness.py` c5 numara si `unit_stale` (faza 30).
+- [x] Fisierele subtiri: 40 sterse in faza 30 (testele importa din `elasticlab.*`); raman 15, scripturi
+      pornite pe nume (ExecStart, Makefile/CI, poarta.sh, comenzi documentate), lista in `elasticlab/_compat.py`.
+- [x] Exceptia `tier3.tier3 -> apps.orchestrator`: scoasa in faza 30 (punctul de intrare `apps/tier3_cli.py`).
 - [ ] Fazele ramase din `docs/plan-refactorizare.md` (cozi si workeri pe RabbitMQ, lantul de audit al
       scriitorului, poarta de inferenta, agregatele pe entitate) NU sunt facute si nu sunt planificate:
       versiunea finala e monolitul modular cu magistrala in proces.
-- [ ] Scripturile din `deploy/web-prod/` au cateva observatii shellcheck de nivel info/avertisment
-      (nereparate: gazda nu exista, nu se pot proba). `deploy/targets/waf/install.sh` verificat doar cu `sh -n`.
+- [x] shellcheck pe toate scripturile din `deploy/` (si subdirectoare, bash / sh dupa shebang), in CI din faza 30.
+- [ ] Discutabile, neatinse la curatenie: `honeytokens.WP_DECOY_LOGIN`, `sensor_rules.YARA_PROC` / `AIDE_PROC`,
+      `synthetic.HOSTS`, `store/waf_rules.OPEN_STATES`, `maintenance.describe`, Protocol-ul `DecisionSource`.
+- [ ] Venv-ul de productie la `requirements.lock` (faza 30: langgraph 1.2.14, actualizare de securitate).
 - [ ] Experimente cu alte modele (Qwen 3.5 9B, Qwen 3.6 27B, Gemma 4 12B): pe GPU exista doar qwen3:14b.

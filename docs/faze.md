@@ -269,3 +269,21 @@ docs/pasi/pas-29.md si docs/pasi/pas-29-*.md.
 Stare 2026-12-04: cod si teste pe ramura (2759 de teste trecute, 1 sarit; import-linter 8/8; prompt_set
 neschimbat 23664c93b9cd). NIMIC aplicat pe hosturi (productia ruleaza faza 28, main @ ac2ff41). Poarta
 DATORATA: nu poate rula pana nu exista o tinta integrata.
+
+## Faza 30 — curatenie si datorii de cod (`faza-30-integrare`)
+
+Pornita din main @ aa055b5 (2026-12-04), la cererea omului "fa tot ce mai poti si curata proiectul". Cinci
+parti integrate in `faza-30-integrare`: (1) curatenie: 40 de fisiere subtiri din radacina sterse (testele
+importa doar din `elasticlab.*`; raman 15, pornite pe nume), exceptia de importuri `tier3.tier3 ->
+apps.orchestrator` scoasa (`apps/tier3_cli.py`), cod mort; (2) metrici si datorii: eticheta Kibana
+`soc-decizie:de-investigat`, `_id` determinist LENT, "prima privire pe caz" pe severitate, readiness c5 cu
+`unit_stale`, retentia `data/tier3/`; (3) WAF: `WAF_BLOCKABLE_NETS` (implicit gol) si proba reala ModSecurity
+2.9.7 / CRS 3.3.5 in Docker (97/97, un defect gasit si reparat: refuzul `block_user_agent` pentru scannerele
+CRS); (4) tintele din `config/targets.yml` (`monitored:`, `core/monitored.py`) in loc de `web-prod` fix,
+cu implicit identic; (5) operare: lacatul GPU intre procese, `install.sh checkout` reluabil, rotatia
+jurnalelor Docker, shellcheck pe toate scripturile din `deploy/` (si in CI), label_ui (hash-uri vechi
+semnalate, tokenuri in timp constant, login fara diferenta de timp), langgraph 1.2.14.
+
+Stare 2026-12-04: 2851 de teste trecute, 2 sarite; import-linter 8/8 fara exceptii; prompt_set neschimbat
+23664c93b9cd; shellcheck curat. NIMIC aplicat pe hosturi. Poarta DATORATA (LENT, lacatul GPU, `monitored:`
+la activare). Detalii si pasii omului: docs/pasi/pas-30.md.
