@@ -421,7 +421,7 @@ def test_un_om_care_a_votat_demult_nu_dispare_din_consens_la_taierea_istoricului
     d = es.docs[BID]
     assert len(d["votes"]) <= W.MAX_VOTES
     assert {v["user"] for v in d["votes"]} == {"ana", "ion", "dan"}
-    assert d["consensus"] == "attack" and d["votes_attack"] == 2 and d["votes_benign"] == 1
+    assert d["consensus"] == "escalate" and d["votes_attack"] == 2 and d["votes_benign"] == 1
 
 
 def test_acelasi_om_votand_de_doua_ori_repede_conteaza_o_data_cu_ultimul_vot():
@@ -430,7 +430,7 @@ def test_acelasi_om_votand_de_doua_ori_repede_conteaza_o_data_cu_ultimul_vot():
     W.add_bucket_vote(es, BID, build_bucket_vote("ana", "attack", "", NOW))
     W.add_bucket_vote(es, BID, build_bucket_vote("ana", "benign", "", NOW))        # acelasi moment
     d = es.docs[BID]
-    assert d["consensus"] == "benign" and (d["votes_attack"], d["votes_benign"]) == (0, 1)
+    assert d["consensus"] == "drop" and (d["votes_attack"], d["votes_benign"]) == (0, 1)
     assert len(d["votes"]) == 2                                                    # istoricul ramane
 
 
@@ -452,7 +452,7 @@ def test_votul_concurent_cu_observarea_nu_pierde_nici_votul_nici_contorul():
         return orig(index, id, document, if_seq_no=if_seq_no, if_primary_term=if_primary_term, op_type=op_type)
     es.index = index
     W.add_bucket_vote(es, BID, build_bucket_vote("ana", "attack", "", NOW))
-    assert es.docs[BID]["count"] == 6 and es.docs[BID]["consensus"] == "attack"
+    assert es.docs[BID]["count"] == 6 and es.docs[BID]["consensus"] == "escalate"
 
 
 def test_momentele_din_grup_se_compara_ca_momente_nu_ca_text():
@@ -487,7 +487,7 @@ def test_voturile_cu_momente_amestecate_si_un_vot_stricat_nu_blocheaza_grupul():
         {"label": "benign"}, "text", {"user": "ion", "label": "maybe", "at": "x"}]
     W.add_bucket_vote(es, BID, build_bucket_vote("ion", "benign", "", NOW))
     d = es.docs[BID]
-    assert (d["votes_attack"], d["votes_benign"], d["consensus"]) == (2, 1, "attack")
+    assert (d["votes_attack"], d["votes_benign"], d["consensus"]) == (2, 1, "escalate")
     assert {v["user"] for v in d["votes"]} == {"ana", "dan", "ion"}
     with pytest.raises((ValueError, KeyError)):
         W.add_bucket_vote(es, BID, {"user": "ana", "label": "malicious", "at": NOW.isoformat()})
@@ -531,7 +531,7 @@ def test_decizia_asteptata_e_eticheta_de_antrenare_si_consensul_cascadei():
     W.add_bucket_vote(es, BID, build_bucket_vote("dan", "benign", "", NOW))
     W.set_bucket_override(es, BID, build_bucket_override("sef", "attack", "", NOW), at=NOW)
     doc = es.docs[BID]
-    assert doc["consensus"] == "attack" and doc["consensus_votes"] == "benign" and doc["votes_attack"] == 0
+    assert doc["consensus"] == "escalate" and doc["consensus_votes"] == "drop" and doc["votes_attack"] == 0
     # pasul 2 al cascadei: grup attack (motiv), nu inchidere
     from elasticlab.contracts.learning import Consensus
     assert B.consensus_of(doc, 1) is Consensus.ATTACK and B.consensus_of(doc, 2) is Consensus.NONE
@@ -541,15 +541,15 @@ def test_decizia_asteptata_e_eticheta_de_antrenare_si_consensul_cascadei():
         def search(self, **k):
             return {"hits": {"hits": [{"_source": doc}], "total": {"value": 1}}}
     got, info = B.labeled_info(S(), KEY.pipeline, 1)
-    assert [x.label for x in got] == ["attack"] and not info["truncated"]
+    assert [x.label for x in got] == ["escalate"] and not info["truncated"]      # faza 29: decizia
     # scoasa: revine votul majoritar
     W.set_bucket_override(es, BID, None, at=NOW)
-    assert es.docs[BID]["consensus"] == "benign" and B.consensus_of(es.docs[BID], 1) is Consensus.BENIGN
+    assert es.docs[BID]["consensus"] == "drop" and B.consensus_of(es.docs[BID], 1) is Consensus.BENIGN   # faza 29
     # decizia asteptata pe un grup fara niciun vot e tot decizie finala
     es2 = BucketES()
     _new_bucket(es2)
     W.set_bucket_override(es2, BID, build_bucket_override("sef", "benign", "", NOW), at=NOW)
-    assert es2.docs[BID]["consensus"] == "benign" and es2.docs[BID]["consensus_votes"] == "none"
+    assert es2.docs[BID]["consensus"] == "drop" and es2.docs[BID]["consensus_votes"] == "none"   # faza 29
     W.set_bucket_override(es2, BID, None, at=NOW)
     assert es2.docs[BID]["consensus"] == "none"
 

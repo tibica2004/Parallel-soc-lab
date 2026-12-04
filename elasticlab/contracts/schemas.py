@@ -126,6 +126,9 @@ class EscalationReason(str, Enum):
     # Faza 24 (decizia invatata): motivele cascadei. Fortreaza escaladarea (nu o pot opri).
     BUCKET_LABELED_ATTACK = "bucket_labeled_attack"   # grupul are consens uman attack
     MODEL_ATTACK_LIKELY = "model_attack_likely"       # sursa de decizie: atac probabil
+    # Faza 29 (etichete): decizia Investigate (neclar, cere om; sensul lui "undetermined").
+    BUCKET_LABELED_INVESTIGATE = "bucket_labeled_investigate"   # grupul are consens uman investigate
+    MODEL_INVESTIGATE_LIKELY = "model_investigate_likely"       # sursa de decizie: investigate probabil
     CONTROL_SAMPLE = "control_sample"                 # esantion de control: ar fi fost inchis, merge la om
 
 

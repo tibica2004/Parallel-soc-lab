@@ -1,13 +1,18 @@
 """Citirea grupurilor (soc-buckets), faza 24. Scrierile trec prin store/writer.py.
 
 Interogari Query DSL cu term/filter (principiul 3); identificatorii de grup sunt validati inainte.
+
+Faza 29 (etichete): `consensus` poate avea valorile noi (escalate | drop | investigate) sau, in
+documentele vechi, attack | benign; interogarile cer ambele forme (DECIDED_STORED), iar citirea le
+traduce (contracts.learning.to_decision). Indexul nu se rescrie.
 """
 from __future__ import annotations
 
 import re
 from datetime import datetime
 
-from elasticlab.contracts.learning import BUCKET_ID_RE, Consensus, LabeledBucket, as_utc
+from elasticlab.contracts.learning import (BUCKET_ID_RE, DECIDED_STORED, Consensus, LabeledBucket,
+                                           as_utc)
 from elasticlab.core.buckets import label_priority
 from elasticlab.store.writer import BUCKETS_IDX
 
@@ -56,7 +61,8 @@ def total_hits(resp: dict, fetched: int) -> int:
 
 def labeled_info(es, pipeline: str, dp_version: int, size: int = LABELED_FETCH
                  ) -> tuple[list[LabeledBucket], dict]:
-    """Grupurile cu decizie finala umana attack/benign (exemplele de antrenare, L3) si ce s-a
+    """Grupurile cu decizie finala umana escalate/drop/investigate (vechi: attack/benign) — exemplele
+    de antrenare, L3 — si ce s-a
     pierdut pe drum: `total` potriviri, `fetched` citite, `truncated` (limita de citire atinsa:
     antrenarea ar fi pe o parte din etichete), `skipped` (documente stricate, sarite).
 
@@ -64,7 +70,7 @@ def labeled_info(es, pipeline: str, dp_version: int, size: int = LABELED_FETCH
     altfel votul majoritar. Egalitatea si lipsa votului nu intra."""
     r = es.search(index=BUCKETS_IDX, size=size, track_total_hits=True, query={"bool": {"filter": [
         {"term": {"pipeline": pipeline}}, {"term": {"dp_version": dp_version}},
-        {"terms": {"consensus": ["attack", "benign"]}}]}}, sort=[{"bucket_id": "asc"}])
+        {"terms": {"consensus": list(DECIDED_STORED)}}]}}, sort=[{"bucket_id": "asc"}])
     hits = r["hits"]["hits"]
     out, skipped = [], 0
     for h in hits:
@@ -121,7 +127,9 @@ LIST_FETCH = 2000
 AGGREGATE_SOURCE = {
     "includes": ["bucket_id", "pipeline", "dp_version", "count", "consensus", "consensus_votes",
                  "cascade_closed", "control_samples", "votes_attack", "votes_benign", "votes",
-                 "override", "system", "first_seen", "last_seen", "labeled_at"],
+                 "override", "system", "first_seen", "last_seen", "labeled_at",
+                 # faza 29 (etichete)
+                 "votes_escalate", "votes_drop", "votes_investigate", "pending_votes"],
     "excludes": ["votes.notes"],
 }
 
@@ -139,7 +147,7 @@ def listing_info(es, pipeline: str | None = None, view: str = "all", size: int |
     if view == "queue":
         filt.append({"terms": {"consensus": ["none", "tie"]}})
     elif view == "decided":
-        filt.append({"terms": {"consensus": ["attack", "benign"]}})
+        filt.append({"terms": {"consensus": list(DECIDED_STORED)}})
     if pipeline:
         filt.append({"term": {"pipeline": pipeline}})
     kw: dict = {"source": AGGREGATE_SOURCE} if aggregate else {}
@@ -154,3 +162,44 @@ def listing_info(es, pipeline: str | None = None, view: str = "all", size: int |
 def listing(es, pipeline: str | None = None, view: str = "all", size: int | None = None) -> list[dict]:
     """Doar documentele (intregi); vezi listing_info."""
     return listing_info(es, pipeline, view, size)[0]
+
+
+# ---------------- faza 29 (etichete): voturile care asteapta aprobarea ----------------
+
+PENDING_FETCH = 500
+RECENT_REVIEWS = 20
+
+
+def pending_info(es, pipeline: str | None = None, size: int = PENDING_FETCH) -> tuple[list[dict], dict]:
+    """Grupurile cu voturi in asteptare (FEEDBACK_APPROVAL=on), cele mai recent votate primele.
+
+    Doua cereri, unite: `pending_votes >= 1` (campul intra in mapping la `install.sh admin`; fara el
+    cererea nu gaseste nimic, fara eroare) si, de rezerva, cele mai recent votate `size` grupuri
+    (`labeled_at`, mapat din faza 24), filtrate aici. Asa coada merge si pe un index creat inainte
+    de faza 29. Al doilea element: `fetched`, `truncated` (prima cerere a atins plafonul) si
+    `recent_truncated` (rezerva a acoperit doar cele mai recente `size` grupuri votate)."""
+    base: list[dict] = [{"term": {"pipeline": pipeline}}] if pipeline else []
+    seen: dict[str, dict] = {}
+    done: set[str] = set()
+    reviews: list[dict] = []
+    flags = []
+    for extra in ({"range": {"pending_votes": {"gte": 1}}}, {"exists": {"field": "labeled_at"}}):
+        r = es.search(index=BUCKETS_IDX, size=size, query={"bool": {"filter": base + [extra]}},
+                      sort=[{"labeled_at": "desc"}, {"bucket_id": "asc"}], track_total_hits=True)
+        hits = r["hits"]["hits"]
+        flags.append(total_hits(r, len(hits)) > len(hits) or len(hits) >= size)
+        for h in hits:
+            d = h.get("_source") or {}
+            bid = d.get("bucket_id")
+            if isinstance(bid, str) and valid_id(bid) and bid not in done:
+                done.add(bid)
+                reviews += [{**x, "bucket_id": bid} for x in (d.get("approval_log") or [])
+                            if isinstance(x, dict)][-RECENT_REVIEWS:]
+            if isinstance(bid, str) and valid_id(bid) and bid not in seen and any(
+                    isinstance(v, dict) and v.get("approval") == "pending" for v in d.get("votes") or []):
+                seen[bid] = d
+    rows = sorted(seen.values(), key=lambda d: (str(d.get("labeled_at") or ""), d["bucket_id"]), reverse=True)
+    return rows, {"fetched": len(rows), "truncated": flags[0], "recent_truncated": flags[1],
+                  "recent_reviews": recent[:RECENT_REVIEWS] if (recent := sorted(
+                      reviews, key=lambda a: (str(a.get("reviewed_at") or ""), a["bucket_id"]),
+                      reverse=True)) else []}

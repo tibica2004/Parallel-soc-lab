@@ -12,6 +12,13 @@ Ce aduce din Arcanna (docs.arcanna.ai, v1.96), cu numele de acolo intre parantez
 
 Documentatia Arcanna nu da formulele pentru AGS si ACS; cele de aici sunt ale noastre, scrise in
 clar langa fiecare functie. Nimic de aici nu decide un caz: sunt cifre pentru om.
+
+Faza 29 (etichete): trei decizii, escalate | drop | investigate. Documentele si voturile vechi
+(attack | benign) se citesc prin `contracts.learning.to_decision` (attack = escalate, benign = drop).
+Cu aprobarea feedback-ului pornita, doar voturile aprobate conteaza (AGS, ACS, consens). In plus:
+`system_decision` (decizia sistemului pe un caz, determinista), `confusion3` (matricea 3x3 si
+precizie/recall/F1 pe clasa) si `class_precision` (precizia unei decizii cu limita Wilson; agentul de
+autoinchidere o foloseste pentru Drop).
 """
 from __future__ import annotations
 
@@ -19,8 +26,11 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 
-LABELS = ("attack", "benign")
-DECIDED = ("attack", "benign")
+from elasticlab.contracts.learning import DECISIONS, decision_value, model_decision_label
+from elasticlab.core import stats
+
+LABELS = DECISIONS                       # escalate, drop, investigate
+DECIDED = DECISIONS
 BUCKET_STATES = ("new", "analyzed", "in_kb", "analyzed_with_updates")
 # Praguri de afisare ca in Arcanna: incredere 0-59 = scazuta, 60-100 = ridicata.
 CONFIDENCE_HIGH = 60
@@ -36,19 +46,37 @@ def _when(v) -> float:
     return (d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d).timestamp()
 
 
+def vote_counts(v: Mapping) -> bool:
+    """Votul conteaza: fara aprobare ceruta (camp lipsa) sau aprobat. Pending / rejected: nu."""
+    return v.get("approval") in (None, "approved")
+
+
 def _latest(votes: Iterable[Mapping] | None) -> dict[str, str]:
-    """Ultimul vot al fiecarui om (aceeasi regula ca core.buckets.latest_votes, pe dictionare)."""
+    """Ultimul vot CARE CONTEAZA al fiecarui om, ca decizie (aceeasi regula ca
+    core.buckets.latest_votes, pe dictionare)."""
     out: dict[str, str] = {}
     for v in sorted(votes or [], key=lambda x: (_when(x.get("at")), str(x.get("user") or ""))):
-        if v.get("user") and v.get("label") in LABELS:
-            out[str(v["user"])] = str(v["label"])
+        lab = decision_value(v.get("label"))
+        if v.get("user") and lab is not None and vote_counts(v):
+            out[str(v["user"])] = lab
     return out
+
+
+def consensus_label(doc: Mapping) -> str:
+    """Decizia finala a unui grup, in valori noi: escalate | drop | investigate | tie | none
+    (attack / benign din documentele vechi se traduc)."""
+    c = doc.get("consensus")
+    d = decision_value(c)
+    if d is not None:
+        return d
+    return c if c in ("tie", "none") else "none"
 
 
 def effective_consensus(majority: str, override_label: str | None) -> str:
     """Decizia finala a grupului: decizia asteptata (daca un administrator a pus-o), altfel votul
     majoritar. Doar eticheta finala intra la antrenare."""
-    return override_label if override_label in LABELS else majority
+    ov = decision_value(override_label)
+    return ov if ov is not None else majority
 
 
 def agreement_score(votes: Iterable[Mapping] | None) -> float | None:
@@ -69,8 +97,8 @@ def bucket_state(doc: Mapping, kb: Mapping[str, str] | None) -> str:
       in_kb                   modelul curent e antrenat pe el, cu aceeasi eticheta
       analyzed_with_updates   e in baza de cunostinte, dar decizia omului s-a schimbat de atunci
     """
-    cons = doc.get("consensus")
-    trained = (kb or {}).get(str(doc.get("bucket_id")))
+    cons = consensus_label(doc)
+    trained = decision_value((kb or {}).get(str(doc.get("bucket_id"))))
     if cons not in DECIDED:
         return "analyzed_with_updates" if trained else "new"
     if trained is None:
@@ -79,18 +107,18 @@ def bucket_state(doc: Mapping, kb: Mapping[str, str] | None) -> str:
 
 
 def kb_of(artifact: Mapping | None) -> dict[str, str]:
-    """Baza de cunostinte a unui model: grupurile pe care a fost antrenat, cu eticheta lor."""
+    """Baza de cunostinte a unui model: grupurile pe care a fost antrenat, cu eticheta lor (ca
+    decizie; modelele vechi au attack / benign)."""
     if not artifact:
         return {}
-    return {str(b): str(lab) for b, _row, lab in artifact.get("labeled") or []}
+    return {str(b): decision_value(lab) or str(lab) for b, _row, lab in artifact.get("labeled") or []}
 
 
 def system_label(doc: Mapping) -> str | None:
-    """Decizia sistemului pe grup, in cuvintele omului: attack | benign | None (nedecis).
-    Consensul uman anterior (pasul 2) nu e decizia sistemului, deci nu se numara."""
+    """Decizia sistemului pe grup, in cuvintele omului: escalate | drop | investigate | None
+    (nedecis). Consensul uman anterior (pasul 2) nu e decizia sistemului, deci nu se numara."""
     s = doc.get("system") or {}
-    d = s.get("decision")
-    return d if d in LABELS else None
+    return model_decision_label(s.get("decision"))
 
 
 def changed_confirmed(docs: Iterable[Mapping]) -> dict:
@@ -98,7 +126,7 @@ def changed_confirmed(docs: Iterable[Mapping]) -> dict:
     si cate schimbate. `undecided` = omul a decis, sistemul nu avea o decizie."""
     confirmed = changed = undecided = 0
     for d in docs:
-        cons = d.get("consensus")
+        cons = consensus_label(d)
         if cons not in DECIDED:
             continue
         s = system_label(d)
@@ -127,14 +155,16 @@ def time_saved_minutes(closed_alerts: int, minutes_per_alert: float) -> int:
 def coverage(docs: Iterable[Mapping], kb: Mapping[str, str] | None = None) -> dict:
     """Acoperirea cu feedback: cate grupuri (si cate alerte) au decizie finala, pe stari si clase."""
     states = Counter({s: 0 for s in BUCKET_STATES})
-    labels = Counter({"attack": 0, "benign": 0, "tie": 0, "none": 0})
-    buckets = alerts = decided = decided_alerts = closed = overridden = outliers = low = 0
+    labels = Counter({**{k: 0 for k in DECISIONS}, "tie": 0, "none": 0})
+    buckets = alerts = decided = decided_alerts = closed = overridden = outliers = low = pending = 0
     for d in docs:
         buckets += 1
         n = int(d.get("count") or 0)
         alerts += n
-        cons = d.get("consensus") if d.get("consensus") in labels else "none"
+        cons = consensus_label(d)
         labels[cons] += 1
+        pending += sum(1 for v in (d.get("votes") or []) if isinstance(v, Mapping)
+                       and v.get("approval") == "pending")
         states[bucket_state(d, kb)] += 1
         if cons in DECIDED:
             decided += 1
@@ -149,7 +179,8 @@ def coverage(docs: Iterable[Mapping], kb: Mapping[str, str] | None = None) -> di
             "coverage": round(decided / buckets, 4) if buckets else None,
             "alert_coverage": round(decided_alerts / alerts, 4) if alerts else None,
             "labels": dict(labels), "states": dict(states), "cascade_closed": closed,
-            "overridden": overridden, "outliers": outliers, "low_confidence": low}
+            "overridden": overridden, "outliers": outliers, "low_confidence": low,
+            "pending_votes": pending}
 
 
 def agreement_distribution(docs: Iterable[Mapping]) -> dict:
@@ -173,10 +204,10 @@ def analysts(docs: Iterable[Mapping]) -> list[dict]:
     rows: dict[str, dict] = {}
     for d in docs:
         last = _latest(d.get("votes"))
-        cons = d.get("consensus")
+        cons = consensus_label(d)
         judged = cons in DECIDED and (len(last) >= 2 or bool(d.get("override")))
         for user, label in last.items():
-            r = rows.setdefault(user, {"user": user, "votes": 0, "attack": 0, "benign": 0,
+            r = rows.setdefault(user, {"user": user, "votes": 0, **{k: 0 for k in DECISIONS},
                                        "judged": 0, "agree": 0, "last_vote": ""})
             r["votes"] += 1
             r[label] += 1
@@ -199,14 +230,17 @@ def retrain_blockers(docs: Iterable[Mapping], kb: Mapping[str, str] | None,
     """De ce o reantrenare acum n-ar aduce nimic sau ar fi riscanta ("automatic train blockers" in
     Arcanna). Informativ: antrenarea orara si controlorul raman cele care decid."""
     docs = list(docs)
-    kb = kb or {}
-    changed = sum(1 for d in docs if d.get("consensus") in DECIDED
-                  and kb.get(str(d.get("bucket_id"))) != d.get("consensus"))
-    flipped = sum(1 for d in docs if d.get("consensus") in DECIDED
-                  and kb.get(str(d.get("bucket_id"))) not in (None, d.get("consensus")))
-    ties = sum(1 for d in docs if d.get("consensus") == "tie")
-    weak = sum(1 for d in docs if d.get("consensus") in DECIDED and not d.get("override")
+    kb = {k: decision_value(v) for k, v in (kb or {}).items()}
+    cons = {id(d): consensus_label(d) for d in docs}
+    changed = sum(1 for d in docs if cons[id(d)] in DECIDED
+                  and kb.get(str(d.get("bucket_id"))) != cons[id(d)])
+    flipped = sum(1 for d in docs if cons[id(d)] in DECIDED
+                  and kb.get(str(d.get("bucket_id"))) not in (None, cons[id(d)]))
+    ties = sum(1 for d in docs if cons[id(d)] == "tie")
+    weak = sum(1 for d in docs if cons[id(d)] in DECIDED and not d.get("override")
                and (agreement_score(d.get("votes")) or 1.0) < min_agreement)
+    pending = sum(1 for d in docs for v in (d.get("votes") or [])
+                  if isinstance(v, Mapping) and v.get("approval") == "pending")
     out = []
     if changed < min_change:
         out.append(f"doar {changed} decizii noi sau schimbate fata de modelul curent (minim {min_change})")
@@ -216,4 +250,116 @@ def retrain_blockers(docs: Iterable[Mapping], kb: Mapping[str, str] | None,
         out.append(f"{ties} grupuri la egalitate (nu intra la antrenare)")
     if weak:
         out.append(f"{weak} grupuri cu acord slab intre analisti (sub {min_agreement:.0%})")
+    if pending:
+        out.append(f"{pending} voturi asteapta aprobarea (nu intra la antrenare pana nu sunt aprobate)")
     return out
+
+
+# ------------------------------------------------------------------------------------------------
+# Faza 29 (etichete): decizia sistemului pe un caz, matricea 3x3, precizia unei decizii
+# ------------------------------------------------------------------------------------------------
+
+INVESTIGATE_REASONS = frozenset({"bucket_labeled_investigate", "model_investigate_likely"})
+ESCALATE_REASONS = frozenset({"bucket_labeled_attack", "model_attack_likely"})
+# Aceleasi multimi ca eval/labeling.FLAGGED_CLASSES / NON_CLOSE_ACTIONS (testat).
+FLAGGED_CLASSES = frozenset({"malicious", "suspicious"})
+NON_CLOSE_ACTIONS = frozenset({"escalate_human", "block_ip_ttl", "freeze_process",
+                               "quarantine_file", "isolate_host", "kill_process"})
+
+
+def system_decision(cascade: Mapping | None, classification: str | None = None,
+                    proposed_action: str | None = None, *, cascade_only: bool = False) -> str | None:
+    """Decizia SISTEMULUI pe un caz, in cuvintele omului (determinist, fara model):
+
+      1. cascada a inchis sau ar fi inchis cazul (applied / would_close)        -> drop
+      2. cascada a dat un motiv de investigatie (grup / model investigate)       -> investigate
+         cascada a dat un motiv de escaladare (grup / model escalate)            -> escalate
+      3. altfel, verdictul scris (pasul 4):  suspicious / malicious              -> escalate
+                                             undetermined                        -> investigate
+                                             benign cu actiune care escaladeaza  -> investigate
+                                             benign care se inchide              -> drop
+      4. nimic citibil                                                            -> None
+
+    `cascade_only=True`: doar ce a decis cascada (pasii 1-2), altfel None — precizia inchiderilor
+    cascadei, fara inchiderile caii rapide."""
+    c = cascade if isinstance(cascade, Mapping) else {}
+    if c.get("applied") or c.get("would_close"):
+        return "drop"
+    reasons = {str(r) for r in (c.get("reasons") or []) if isinstance(r, str)}
+    if reasons & INVESTIGATE_REASONS:
+        return "investigate"
+    if reasons & ESCALATE_REASONS:
+        return "escalate"
+    if cascade_only:
+        return None
+    if classification in FLAGGED_CLASSES:
+        return "escalate"
+    if classification == "undetermined":
+        return "investigate"
+    if classification == "benign":
+        return "investigate" if proposed_action in NON_CLOSE_ACTIONS else "drop"
+    return None
+
+
+def _ratio(a: int, b: int) -> float | None:
+    return round(a / b, 4) if b else None
+
+
+def _f1(p: float | None, r: float | None) -> float | None:
+    if p is None or r is None:
+        return None
+    return round(2 * p * r / (p + r), 4) if p + r > 0 else 0.0
+
+
+def confusion3(pairs: Iterable[tuple[object, object]]) -> dict:
+    """Matricea de confuzie pe cele trei decizii: pairs = (decizia omului, decizia sistemului).
+    Perechile fara eticheta umana citibila sau fara decizie a sistemului nu intra. Intoarce
+    `matrix[om][sistem]`, `per_class[d]` = precizie / recall / F1 / support (om) / predicted
+    (sistem), `n` si `accuracy`."""
+    m = {h: {s: 0 for s in DECISIONS} for h in DECISIONS}
+    for h, s in pairs:
+        h, s = decision_value(h), decision_value(s)
+        if h is None or s is None:
+            continue
+        m[h][s] += 1
+    n = sum(sum(r.values()) for r in m.values())
+    per = {}
+    for d in DECISIONS:
+        tp = m[d][d]
+        predicted = sum(m[h][d] for h in DECISIONS)
+        support = sum(m[d].values())
+        p, r = _ratio(tp, predicted), _ratio(tp, support)
+        per[d] = {"precision": p, "recall": r, "f1": _f1(p, r), "support": support, "predicted": predicted}
+    acc = _ratio(sum(m[d][d] for d in DECISIONS), n)
+    return {"matrix": m, "per_class": per, "n": n, "accuracy": acc}
+
+
+def class_precision(pairs: Iterable[tuple[object, object]], decision: str = "drop",
+                    z: float = stats.WILSON_Z) -> dict:
+    """Precizia unei decizii a sistemului fata de etichetele umane, cu limita inferioara Wilson.
+
+      n             cazuri pe care sistemul le-a decis `decision` SI care au eticheta umana
+      correct       dintre ele, cele pe care omul le-a etichetat tot `decision`
+      precision     correct / n (None daca n = 0)
+      wilson_lower  limita inferioara Wilson a preciziei (None daca n = 0): "autonomie castigata"
+                    se judeca pe ea, nu pe precizia punctuala
+      wrong         {decizia omului: cate} pentru cazurile gresite (ex. drop pe un escalate)
+
+    Pentru Drop, o eticheta Investigate conteaza ca GRESEALA (sistemul ar fi inchis ce omul vrea
+    sa investigheze). ValueError pentru o decizie necunoscuta."""
+    want = decision_value(decision)
+    if want is None:
+        raise ValueError("decizie necunoscuta")
+    n = correct = 0
+    wrong = {d: 0 for d in DECISIONS if d != want}
+    for h, s in pairs:
+        h, s = decision_value(h), decision_value(s)
+        if h is None or s != want:
+            continue
+        n += 1
+        if h == want:
+            correct += 1
+        else:
+            wrong[h] += 1
+    return {"decision": want, "n": n, "correct": correct, "precision": _ratio(correct, n),
+            "wilson_lower": stats.wilson_lower(correct, n, z), "wrong": wrong}

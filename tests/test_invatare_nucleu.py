@@ -195,7 +195,7 @@ def test_predictia_explica_pe_punct_de_decizie_si_da_vecini():
     assert p.neighbors and p.neighbors[0].distance == 0
     # contributiile insumate + log-raportul prior = log-raportul (aditivitate exacta)
     import math
-    n_a, n_b = a["class_counts"]["attack"], a["class_counts"]["benign"]
+    n_a, n_b = a["class_counts"]["escalate"], a["class_counts"]["drop"]     # faza 29: clasele sunt decizii
     prior = math.log((n_a + 1) / (n_a + n_b + 2)) - math.log((n_b + 1) / (n_a + n_b + 2))
     lo = prior + sum(c.weight for c in p.contributions)
     assert abs(1 / (1 + math.exp(-lo)) - p.p_attack) < 1e-4

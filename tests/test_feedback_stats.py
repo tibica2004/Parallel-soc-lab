@@ -39,12 +39,14 @@ def test_starea_grupului_fata_de_baza_de_cunostinte():
     assert FS.bucket_state(doc(B2, "attack"), kb) == "analyzed_with_updates"   # omul s-a razgandit
     assert FS.bucket_state(doc(B2, "tie"), kb) == "analyzed_with_updates"
     assert FS.bucket_state(doc(B1, "benign"), None) == "analyzed"               # fara model
-    assert FS.kb_of({"labeled": [[B1, ["a"], "benign"]]}) == {B1: "benign"} and FS.kb_of(None) == {}
+    # faza 29: baza de cunostinte a unui model vechi (attack/benign) se citeste ca decizii
+    assert FS.kb_of({"labeled": [[B1, ["a"], "benign"]]}) == {B1: "drop"} and FS.kb_of(None) == {}
 
 
 def test_decizia_asteptata_bate_votul_majoritar_si_doar_etichetele_valide():
-    assert FS.effective_consensus("benign", "attack") == "attack"
-    assert FS.effective_consensus("tie", "benign") == "benign"
+    # faza 29: decizia asteptata se intoarce ca decizie (attack -> escalate, benign -> drop)
+    assert FS.effective_consensus("benign", "attack") == "escalate"
+    assert FS.effective_consensus("tie", "benign") == "drop"
     assert FS.effective_consensus("benign", None) == "benign"
     assert FS.effective_consensus("benign", "malicious") == "benign"
 
@@ -62,7 +64,8 @@ def test_acoperirea_si_timpul_economisit():
             doc(B3, "tie"), doc(B4)]
     c = FS.coverage(docs, {B1: "benign"})
     assert c["buckets"] == 4 and c["decided"] == 2 and c["coverage"] == 0.5 and c["alert_coverage"] == 0.5
-    assert c["labels"] == {"attack": 1, "benign": 1, "tie": 1, "none": 1}
+    # faza 29: numaratoarea e pe decizii; documentele vechi attack/benign intra la escalate/drop
+    assert c["labels"] == {"escalate": 1, "drop": 1, "investigate": 0, "tie": 1, "none": 1}
     assert c["states"] == {"new": 2, "analyzed": 1, "in_kb": 1, "analyzed_with_updates": 0}
     assert c["cascade_closed"] == 3 and c["overridden"] == 1 and c["outliers"] == 1 and c["low_confidence"] == 1
     assert FS.time_saved_minutes(3, 10) == 30 and FS.time_saved_minutes(-1, 10) == 0
@@ -111,17 +114,18 @@ def test_decizia_asteptata_se_pune_se_pastreaza_la_vot_si_se_scoate():
     es = FakeES(doc(B1))
     W.add_bucket_vote(es, B1, build_bucket_vote("ana", "benign", "", NOW))
     W.add_bucket_vote(es, B1, build_bucket_vote("dan", "benign", "", NOW))
-    assert es.d["consensus"] == "benign" and es.d["consensus_votes"] == "benign"
+    # faza 29: in document se scrie decizia (drop / escalate), nu benign / attack
+    assert es.d["consensus"] == "drop" and es.d["consensus_votes"] == "drop"
     ov = build_bucket_override("sef", "attack", "vazut in jurnale", NOW)
     assert ov["label_source"] == "human" and ov["kind"] == "override"
     W.set_bucket_override(es, B1, ov, at=NOW)
-    assert es.d["consensus"] == "attack" and es.d["consensus_votes"] == "benign"
+    assert es.d["consensus"] == "escalate" and es.d["consensus_votes"] == "drop"
     assert len(es.d["votes"]) == 2 and es.d["override"]["user"] == "sef"
     # un vot nou nu rastoarna decizia asteptata
     W.add_bucket_vote(es, B1, build_bucket_vote("ion", "benign", "", NOW))
-    assert es.d["consensus"] == "attack" and es.d["votes_benign"] == 3
+    assert es.d["consensus"] == "escalate" and es.d["votes_benign"] == 3
     W.set_bucket_override(es, B1, None, at=NOW)
-    assert es.d["consensus"] == "benign" and "override" not in es.d
+    assert es.d["consensus"] == "drop" and "override" not in es.d
     assert es.d["override_history"][0]["user"] == "sef"                 # istoricul ramane
     assert "ground_truth" not in es.d                                   # L2: grupul nu e verdict
     assert W.set_bucket_override(FakeES(None), B1, ov, at=NOW) is None  # grup inexistent: nimic

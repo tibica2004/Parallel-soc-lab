@@ -8,15 +8,23 @@ Niciun alt modul nu are voie sa scrie aceste campuri (vezi tests/test_labeling.p
 Omul spune ADEVARUL (attack | benign). Rezultatul TP/FP/FN/TN il calculeaza
 codul, fata de verdict, cu aceeasi regula ca harness-ul: un verdict e "semnalat"
 daca e malicious/suspicious sau daca actiunea nu inchide cazul.
+
+Faza 29 (etichete): pe GRUP omul da o DECIZIE (escalate | drop | investigate; vechi attack | benign,
+acceptate in continuare). Cu FEEDBACK_APPROVAL=on votul pleaca "pending" si conteaza doar dupa ce un
+alt om, administrator, il aproba (build_vote_review). Pe VERDICT ramane adevarul binar: attack | benign
+(acceptate si ca escalate | drop); "investigate" nu e un adevar, deci nu se pune pe verdict.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from elasticlab.contracts.learning import Label, decision_value
 
 # Aceleasi multimi ca in harness.py (ALERT_CLASSES, NON_CLOSE_ACTIONS).
 # Un test verifica ca outcome() si harness.score_verdict() dau acelasi rezultat.
@@ -54,10 +62,17 @@ class LabelInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     doc_id: str
-    ground_truth: GroundTruth
+    ground_truth: GroundTruth          # faza 29: si "escalate" / "drop" (traduse in attack / benign)
     # Notele omului ajung, trunchiate, in contextul Tier 1 (lookup_history).
     # Scurte, fara caractere de control.
     notes: str = Field(default="", max_length=500)
+
+    @field_validator("ground_truth", mode="before")
+    @classmethod
+    def _decision_alias(cls, v):
+        # Butoanele noi trimit decizia; pe verdict se scrie tot adevarul binar. Investigate nu trece.
+        d = decision_value(v) if isinstance(v, str) else None
+        return {"escalate": "attack", "drop": "benign"}.get(d, v)
 
     @field_validator("doc_id")
     @classmethod
@@ -131,7 +146,7 @@ class BucketLabelInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     bucket_ids: list[str] = Field(min_length=1, max_length=MAX_BULK)
-    label: GroundTruth
+    label: Label            # faza 29: escalate | drop | investigate (vechi: attack | benign)
     notes: str = Field(default="", max_length=500)
 
     @field_validator("bucket_ids")
@@ -156,19 +171,46 @@ class BucketLabelInput(BaseModel):
         return clean_notes(v)
 
 
-def build_bucket_vote(user: str, label: GroundTruth, notes: str, now: datetime) -> dict:
+def vote_id(user: str, label: str, at_iso: str) -> str:
+    """Identificatorul unui vot (pentru aprobare): determinist din om, decizie si moment."""
+    return "v" + hashlib.sha256(f"{user}|{label}|{at_iso}".encode()).hexdigest()[:16]
+
+
+VOTE_ID_RE = re.compile(r"^v[0-9a-f]{16}\Z")
+
+
+def build_bucket_vote(user: str, label, notes: str, now: datetime, *, pending: bool = False) -> dict:
     """Votul unui om AUTENTIFICAT (user din sesiune/token, nu din formular). Il apeleaza doar
-    label_ui, la actiunea omului; store/writer.add_bucket_vote doar il adauga in document."""
+    label_ui, la actiunea omului; store/writer.add_bucket_vote doar il adauga in document.
+    `label`: decizia (escalate | drop | investigate) sau o eticheta veche (attack | benign), scrisa
+    ca decizie. `pending=True` (FEEDBACK_APPROVAL=on): votul nu conteaza pana nu e aprobat."""
     if not USER_RE.match(user or ""):
         raise ValueError("utilizator respins")
-    if label not in ("attack", "benign"):
+    d = decision_value(label)
+    if d is None:
         raise ValueError("eticheta respinsa")
-    return {"user": user, "label": label, "label_source": "human", "at": now.isoformat(),
-            "notes": clean_notes(notes or "")[:500]}
+    at = now.isoformat()
+    out = {"user": user, "label": d, "label_source": "human", "at": at,
+           "notes": clean_notes(notes or "")[:500], "vote_id": vote_id(user, d, at)}
+    if pending:
+        out["approval"] = "pending"
+    return out
 
 
-def build_bucket_override(user: str, label: GroundTruth, notes: str, now: datetime) -> dict:
+def build_bucket_override(user: str, label, notes: str, now: datetime) -> dict:
     """Decizia asteptata pe grup (faza 27; "overwrite" in Arcanna): un ADMINISTRATOR autentificat
     fixeaza decizia finala peste votul majoritar. Tot eticheta umana (L2/L3); o apeleaza doar
-    label_ui, dupa ce a verificat rolul."""
-    return {**build_bucket_vote(user, label, notes, now), "kind": "override"}
+    label_ui, dupa ce a verificat rolul. Nu trece prin aprobare (e deja actiunea unui administrator)."""
+    v = build_bucket_vote(user, label, notes, now)
+    v.pop("vote_id", None)
+    return {**v, "kind": "override"}
+
+
+def build_vote_review(admin: str, approve: bool, notes: str, now: datetime) -> dict:
+    """Faza 29: decizia unui ADMINISTRATOR autentificat asupra unui vot in asteptare (aprobat /
+    respins). O apeleaza doar label_ui, dupa ce a verificat rolul; store/writer.review_bucket_vote
+    refuza aprobarea propriului vot (patru ochi)."""
+    if not USER_RE.match(admin or ""):
+        raise ValueError("utilizator respins")
+    return {"approval": "approved" if approve else "rejected", "reviewed_by": admin,
+            "reviewed_at": now.isoformat(), "notes": clean_notes(notes or "")[:500]}

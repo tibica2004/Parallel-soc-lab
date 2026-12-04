@@ -217,10 +217,10 @@ def close_verdict(d: CascadeDecision, host: str | None) -> Verdict:
 def close_narrative(d: CascadeDecision) -> str:
     if d.step is CascadeStep.HUMAN_LABEL:
         return (f"Inchis de cascada (pasul 2): grupul {d.bucket_id} din pipeline-ul {d.pipeline} are "
-                f"consens uman benign. Decizie din etichete umane, fara model de limbaj.")
+                f"consens uman drop (benign). Decizie din etichete umane, fara model de limbaj.")
     p = d.prediction
     top = ", ".join(f"{c.decision_point}={c.value}" for c in (p.contributions[:3] if p else []))
-    return (f"Inchis de cascada (pasul 3): sursa {p.source if p else '?'} da benign cu incredere "
+    return (f"Inchis de cascada (pasul 3): sursa {p.source if p else '?'} da drop (benign) cu incredere "
             f"{p.confidence if p else 0} pentru grupul {d.bucket_id} ({d.pipeline}); cele mai mari "
             f"contributii: {top or '-'}.")
 

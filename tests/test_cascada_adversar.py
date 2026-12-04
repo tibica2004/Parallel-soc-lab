@@ -274,7 +274,8 @@ def test_benign_inseamna_mereu_incredere_peste_prag_si_fara_outlier():
 
 def test_increderea_la_granita_pragului_se_rotunjeste_in_jos():
     # p_attack = 0.100001 -> incredere benign 89.9999: sub pragul 90, deci NU benign (floor, nu round)
-    art = {"format": classifier.ALGORITHM, "pipeline": P.id, "dp_version": 1, "decision_points": ["a"],
+    # faza 29: artefact scris de mana pe clasele vechi attack/benign = formatul v1 (ALGORITHM_V1)
+    art = {"format": classifier.ALGORITHM_V1, "pipeline": P.id, "dp_version": 1, "decision_points": ["a"],
            "alpha": 1.0, "classes": ["attack", "benign"], "class_counts": {"attack": 1, "benign": 1},
            "feature_counts": {"a": {"v": [1, 1]}}, "labeled": [["b" + "0" * 24, ["v"], "benign"],
                                                                ["b" + "1" * 24, ["v"], "attack"]],
@@ -307,7 +308,8 @@ def test_hash_ul_artefactului_nu_depinde_de_ordine_si_se_schimba_la_orice_etiche
         rnd.shuffle(sh)
         sh = [x.model_copy(update={"values": dict(reversed(list(x.values.items())))}) for x in sh]
         assert classifier.artifact_hash(classifier.train(P.id, 1, P.decision_points, sh, P.thresholds)) == h0
-    flipped = [s[0].model_copy(update={"label": "attack" if s[0].label == "benign" else "benign"})] + s[1:]
+    # faza 29: eticheta e acum o decizie (Decision), deci se compara cu "drop", nu cu "benign"
+    flipped = [s[0].model_copy(update={"label": "escalate" if s[0].label == "drop" else "drop"})] + s[1:]
     assert classifier.artifact_hash(classifier.train(P.id, 1, P.decision_points, flipped, P.thresholds)) != h0
     assert classifier.artifact_hash(classifier.train(P.id, 2, P.decision_points, s, P.thresholds)) != h0
     assert classifier.artifact_hash(

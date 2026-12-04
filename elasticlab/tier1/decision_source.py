@@ -16,7 +16,7 @@ import math
 from typing import Any, Protocol
 
 from elasticlab.contracts.learning import (ExternalSourceConfig, ModelDecision, ModelState,
-                                           Prediction)
+                                           Prediction, decision_value)
 from elasticlab.core import classifier
 
 
@@ -99,10 +99,14 @@ class ExternalFieldSource:
         # Doar un text scurt se cauta in dictionarul fix; un obiect/numar/bool nu e o decizie.
         label = self.values.get(raw.strip().lower()[:64]) if isinstance(raw, str) else None
         conf = self._confidence(alert)
-        if label == "benign":
+        # Faza 29 (etichete): valorile din configurare pot fi deciziile noi sau cele vechi.
+        d = decision_value(label)
+        if d == "drop":
             dec = ModelDecision.BENIGN
-        elif label == "attack":
+        elif d == "escalate":
             dec = ModelDecision.ATTACK
+        elif d == "investigate":
+            dec = ModelDecision.INVESTIGATE
         else:
             dec = ModelDecision.UNCERTAIN
         return Prediction(source="external", model_hash=self.model_hash, decision=dec,

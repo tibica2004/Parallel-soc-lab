@@ -8,17 +8,28 @@ Vocabular:
                   modelul ei si actiunile ei post-decizie (config/pipelines.yml, in git);
   punct de decizie  o categorie cu putine valori, derivata din faptele calculate de cod;
   grup (bucket)   alertele cu aceleasi valori pe punctele de decizie (indexul soc-buckets);
-  eticheta        votul unui OM autentificat pe un grup (attack | benign);
-  consens         votul majoritar; egalitatea = nedecis, nu intra la antrenare.
+  eticheta        votul unui OM autentificat pe un grup: o DECIZIE Escalate | Drop | Investigate
+                  (faza 29; inainte attack | benign, citite in continuare: attack = Escalate,
+                  benign = Drop);
+  consens         votul majoritar (pe voturile care conteaza: aprobate, cand aprobarea e pornita);
+                  egalitatea = nedecis, nu intra la antrenare.
+
+Faza 29 (etichete), docs/pasi/pas-29-etichete.md — tabelul deciziilor pe calea de verdict:
+
+  decizie       vechi    sens                                   cascada (pasul 2 / 3)
+  drop          benign   fals pozitiv / benign, se poate inchide  SINGURA care inchide
+  escalate      attack   amenintare reala, la om cu prioritate    motiv + pasul 4 (escaladare fortata)
+  investigate   -        neclar, cere investigatie umana          motiv + pasul 4; niciodata inchis
+                                                                  automat ("undetermined")
 """
 from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 
 LEARNING_SCHEMA_VERSION = 1
 
@@ -29,7 +40,73 @@ BUCKET_ID_RE = r"^b[0-9a-f]{24}$"
 MODEL_HASH_RE = r"^[0-9a-f]{64}$"
 USER_RE = r"^[a-z][a-z0-9_.\-]{0,31}$"
 
-Label = Literal["attack", "benign"]
+
+
+# ------------------------------------------------------------------------------------------------
+# Faza 29 (etichete): deciziile omului, in stil Arcanna. Valorile scrise de acum incolo sunt cele
+# noi; cele vechi (attack / benign) din documentele si voturile existente se citesc prin
+# `to_decision`, fara rescrierea indexului.
+# ------------------------------------------------------------------------------------------------
+
+class Decision(str, Enum):
+    ESCALATE = "escalate"        # amenintare reala: la om, cu prioritate
+    DROP = "drop"                # fals pozitiv / benign: se poate inchide (singura decizie care inchide)
+    INVESTIGATE = "investigate"  # neclar: investigatie umana, niciodata inchis automat
+
+    @classmethod
+    def _missing_(cls, value):
+        d = to_decision(value)
+        return cls(d.value) if d is not None else None
+
+
+DECISIONS: tuple[str, ...] = ("escalate", "drop", "investigate")
+# Etichetele binare de dinainte de faza 29 -> decizia echivalenta (determinist, fara context).
+LEGACY_LABELS: dict[str, str] = {"attack": "escalate", "benign": "drop"}
+# Valorile scrise in soc-buckets care inseamna aceeasi decizie (pentru interogarile `terms`).
+STORED_VALUES: dict[str, tuple[str, ...]] = {"escalate": ("escalate", "attack"), "drop": ("drop", "benign"),
+                                             "investigate": ("investigate",)}
+DECIDED_STORED: tuple[str, ...] = ("escalate", "drop", "investigate", "attack", "benign")
+
+
+def to_decision(v) -> "Decision | None":
+    """Orice forma a unei etichete umane -> Decision, sau None daca nu e una. Accepta valorile noi
+    (si cu majuscule, ca in Arcanna: "Escalate"), pe cele vechi (attack -> escalate, benign -> drop)
+    si un Decision / Consensus. Nimic altceva (nici "tie", nici "none", nici text liber)."""
+    if isinstance(v, Decision):
+        return v
+    if isinstance(v, Enum):
+        v = v.value
+    if not isinstance(v, str) or len(v) > 20:
+        return None
+    s = v.strip().lower()
+    s = LEGACY_LABELS.get(s, s)
+    return Decision.__members__.get(s.upper()) if s in DECISIONS else None
+
+
+def decision_value(v) -> str | None:
+    """Ca `to_decision`, dar valoarea text ("escalate" | "drop" | "investigate") sau None."""
+    d = to_decision(v)
+    return d.value if d is not None else None
+
+
+def is_drop(v) -> bool:
+    """Doar Drop permite inchiderea. Orice altceva (Escalate, Investigate, necunoscut) escaladeaza."""
+    return to_decision(v) is Decision.DROP
+
+
+def _label_in(v):
+    d = to_decision(v)
+    if d is None:
+        raise ValueError("eticheta necunoscuta (escalate | drop | investigate; vechi: attack | benign)")
+    return d
+
+
+# Tipul etichetei umane in contracte: Decision, cu valorile vechi traduse la intrare.
+Label = Annotated[Decision, BeforeValidator(_label_in)]
+# Valorile pe care le poate da o sursa externa (config/pipelines.yml). Raman textul scris in
+# configurare (hash-ul sursei externe = configurarea ei; o traducere aici ar schimba hash-ul si ar
+# dezactiva o sursa deja activata). Se traduc la folosire (tier1/decision_source.py).
+ExternalLabel = Literal["attack", "benign", "escalate", "drop", "investigate"]
 
 
 def as_utc(v: datetime) -> datetime:
@@ -47,10 +124,23 @@ def _utc_fields(*names: str):
 
 
 class Consensus(str, Enum):
-    ATTACK = "attack"
-    BENIGN = "benign"
-    TIE = "tie"            # egalitate: nedecis, nu intra la antrenare
-    NONE = "none"          # niciun vot
+    ESCALATE = "escalate"
+    DROP = "drop"
+    INVESTIGATE = "investigate"
+    TIE = "tie"            # egalitate cu Drop printre castigatori: nedecis, nu intra la antrenare
+    NONE = "none"          # niciun vot (care sa conteze)
+    # Aliasuri pentru codul scris pe etichetele binare (aceeasi valoare = acelasi membru).
+    ATTACK = "escalate"
+    BENIGN = "drop"
+
+    @classmethod
+    def _missing_(cls, value):
+        d = to_decision(value)          # "attack" / "benign" din documentele vechi
+        return cls(d.value) if d is not None else None
+
+    @property
+    def decision(self) -> "Decision | None":
+        return to_decision(self.value)
 
 
 class CascadeMode(str, Enum):
@@ -71,9 +161,23 @@ class CascadeStep(str, Enum):
 
 
 class ModelDecision(str, Enum):
-    BENIGN = "benign"
-    ATTACK = "attack"
-    UNCERTAIN = "uncertain"
+    """Decizia sursei de decizie (pasul 3). Valorile vechi raman (sunt scrise in verdicts-history si
+    soc-buckets); faza 29 adauga INVESTIGATE. Echivalentul in decizii: MODEL_TO_DECISION."""
+    BENIGN = "benign"              # = Drop (singura care poate inchide)
+    ATTACK = "attack"              # = Escalate
+    INVESTIGATE = "investigate"    # = Investigate (faza 29): escaladare fortata, ca ATTACK
+    UNCERTAIN = "uncertain"        # nicio decizie: pasul 4, fara motiv
+
+
+MODEL_TO_DECISION: dict[str, str | None] = {"benign": "drop", "attack": "escalate",
+                                            "investigate": "investigate", "uncertain": None}
+
+
+def model_decision_label(v) -> str | None:
+    """Decizia modelului (ModelDecision sau valoarea ei scrisa in documente) in cuvintele omului."""
+    if isinstance(v, Enum):
+        v = v.value
+    return MODEL_TO_DECISION.get(v) if isinstance(v, str) else None
 
 
 class ModelState(str, Enum):
@@ -95,11 +199,12 @@ class NetworkZone(BaseModel):
 
 class ExternalSourceConfig(BaseModel):
     """Sursa externa de decizie (pasul 3): un camp scris pe alerta de alt sistem (ex. Arcanna).
-    Valorile campului se traduc prin `values` in attack/benign; orice alta valoare = nesigur."""
+    Valorile campului se traduc prin `values` intr-o decizie (escalate | drop | investigate; vechi:
+    attack | benign); orice alta valoare = nesigur."""
     model_config = ConfigDict(extra="forbid", frozen=True)
     decision_field: str = Field(pattern=r"^[A-Za-z0-9_.@]{1,120}$")
     confidence_field: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.@]{1,120}$")
-    values: dict[str, Label] = Field(min_length=1, max_length=20)
+    values: dict[str, ExternalLabel] = Field(min_length=1, max_length=20)
 
 
 class Thresholds(BaseModel):
@@ -164,6 +269,14 @@ class BucketKey(BaseModel):
         return v
 
 
+class Approval(str, Enum):
+    """Faza 29: aprobarea feedback-ului (FEEDBACK_APPROVAL=on). Un vot fara camp `approval` (scris
+    cu aprobarea oprita sau inainte de faza 29) conteaza ca aprobat."""
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+
+
 class Vote(BaseModel):
     """Votul unui om pe un grup. Construit DOAR de eval/labeling.py, la actiunea omului."""
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -171,8 +284,14 @@ class Vote(BaseModel):
     label: Label
     at: datetime
     notes: str = Field(default="", max_length=500)
+    approval: Approval | None = None          # None = conteaza (aprobarea oprita / vot vechi)
 
     _utc = _utc_fields("at")
+
+    @property
+    def counts(self) -> bool:
+        """Votul intra in consens si la antrenare: doar aprobat (sau fara aprobare ceruta)."""
+        return self.approval in (None, Approval.APPROVED)
 
 
 class LabeledBucket(BaseModel):
@@ -196,7 +315,7 @@ class Contribution(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     decision_point: str
     value: str
-    weight: float          # log P(v|attack) - log P(v|benign); > 0 impinge spre attack
+    weight: float          # log P(v|nu drop) - log P(v|drop); > 0 impinge spre escaladare
 
 
 class Neighbor(BaseModel):
@@ -212,7 +331,10 @@ class Prediction(BaseModel):
     model_hash: str | None = Field(default=None, pattern=MODEL_HASH_RE)
     decision: ModelDecision
     confidence: int = Field(ge=0, le=100)          # increderea in `decision`
+    # Probabilitatea ca grupul sa NU fie Drop (escalate + investigate); la modelele vechi, p(attack).
     p_attack: float | None = Field(default=None, ge=0.0, le=1.0)
+    # Faza 29: probabilitatea fiecarei decizii (doar clasele pe care modelul a fost antrenat).
+    p_classes: dict[str, float] = Field(default_factory=dict, max_length=3)
     outlier: bool = False
     unseen_values: int = Field(default=0, ge=0)
     contributions: list[Contribution] = Field(default_factory=list, max_length=20)
@@ -223,18 +345,22 @@ class ValidationMetrics(BaseModel):
     """Metricile pe setul de validare (cele mai noi grupuri etichetate)."""
     model_config = ConfigDict(extra="forbid", frozen=True)
     n: int = 0
-    n_attack: int = 0
-    n_benign: int = 0
-    closures: int = 0               # grupuri pe care modelul le-ar inchide (benign peste prag)
-    closures_correct: int = 0       # dintre ele, etichetate benign
-    closed_attacks: int = 0         # dintre ele, etichetate attack (trebuie 0)
-    tp: int = 0
+    n_attack: int = 0               # etichetate escalate (vechi: attack)
+    n_benign: int = 0               # etichetate drop (vechi: benign)
+    n_investigate: int = 0          # faza 29: etichetate investigate
+    closures: int = 0               # grupuri pe care modelul le-ar inchide (drop peste prag)
+    closures_correct: int = 0       # dintre ele, etichetate drop
+    closed_attacks: int = 0         # dintre ele, etichetate escalate (trebuie 0)
+    closed_investigate: int = 0     # faza 29: dintre ele, etichetate investigate (trebuie 0)
+    tp: int = 0                     # pozitiv = NU drop (escalate + investigate) = orice nu se inchide
     fp: int = 0
     fn: int = 0
     tn: int = 0
-    precision: float | None = None  # pe clasa attack (attack = orice nu se inchide)
+    precision: float | None = None  # pe clasa pozitiva (nu drop)
     recall: float | None = None
     f1: float | None = None
+    # Faza 29: matricea 3x3, eticheta umana -> decizia modelului (escalate | drop | investigate | none)
+    confusion: dict[str, dict[str, int]] = Field(default_factory=dict)
 
     def closure_precision(self) -> float | None:
         return round(self.closures_correct / self.closures, 4) if self.closures else None
@@ -250,8 +376,9 @@ class ModelRecord(BaseModel):
     trained_at: datetime
     n_train: int = Field(ge=0)
     n_validation: int = Field(ge=0)
-    labels_attack: int = Field(ge=0)
-    labels_benign: int = Field(ge=0)
+    labels_attack: int = Field(ge=0)          # escalate (vechi: attack)
+    labels_benign: int = Field(ge=0)          # drop (vechi: benign)
+    labels_investigate: int = Field(default=0, ge=0)   # faza 29
     validation: ValidationMetrics
     state: ModelState = ModelState.CANDIDATE
     state_since: datetime
@@ -265,12 +392,13 @@ class ShadowStats(BaseModel):
     decisions: int = 0
     closures: int = 0
     contradicted: int = 0             # inchideri pe care calea completa le-a gasit suspicious/malicious
-    closures_on_attack_buckets: int = 0
+    closures_on_attack_buckets: int = 0   # faza 29: grupuri cu decizia finala escalate SAU investigate
     unjudged: int = 0                 # inchideri efective (calea completa n-a rulat): nu se pot judeca
 
 
 class ActiveStats(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+    # faza 29: orice decizie umana care nu e Drop (escalate / investigate) pe un grup inchis
     human_attack_on_closed_bucket: bool = False
     control_labeled: int = 0
     control_disagreements: int = 0
@@ -284,8 +412,9 @@ class ControllerInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     pipeline: str = Field(pattern=PIPELINE_ID_RE)
     now: datetime
-    labels_attack: int = 0
-    labels_benign: int = 0
+    labels_attack: int = 0            # escalate
+    labels_benign: int = 0            # drop
+    labels_investigate: int = 0       # faza 29 (informativ: minimul pe clasa ramane pe escalate si drop)
     candidate: ModelRecord | None = None
     shadow: ModelRecord | None = None
     active: ModelRecord | None = None
