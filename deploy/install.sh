@@ -149,7 +149,7 @@ if keep != lines:
 ' "$ENVF" "$1"
 }
 # has_env CHEIE: exista, cu valoare nevida si alta decat substituentul din soc.env.example?
-has_env() { grep -E "^$1=." "$ENVF" 2>/dev/null | grep -qvE "^$1=\"?CHANGE_ME"; }
+has_env() { grep -qvE "^$1=\"?CHANGE_ME" < <(grep -E "^$1=." "$ENVF" 2>/dev/null); }
 # get_env CHEIE: valoarea, cum o vede systemd (EnvironmentFile: fara ghilimelele din jur; un
 # comentariu la sfarsitul liniei NU e comentariu, face parte din valoare).
 get_env() { grep -E "^$1=" "$ENVF" | tail -1 | cut -d= -f2- | sed -E 's/^"(.*)"$/\1/'; }
@@ -1036,7 +1036,7 @@ unit_files() {
 want_execstart() {
   local want
   want=$(grep '^ExecStart=' "$ROOT/deploy/soc-orchestrator.service")
-  printf '%s\n' "$want" | grep -q '^ExecStart=/usr/bin/env SHADOW_MODE=true ' \
+  grep -q '^ExecStart=/usr/bin/env SHADOW_MODE=true ' <<< "$want" \
     || die "deploy/soc-orchestrator.service: ExecStart fara SHADOW_MODE=true; nu instalez"
   printf '%s\n' "$want"
 }
@@ -1191,7 +1191,7 @@ step_verify() {
   for k in "${REQUIRED_KEYS[@]}"; do has_env "$k" || bad "$k lipseste din soc.env (sau e CHANGE_ME)"; done
   ! grep -qE '^SHADOW_MODE=' "$ENVF" || warnf "SHADOW_MODE apare in soc.env (ignorat: ExecStart il forteaza)"
   # Fara webhook nicio pagina nu pleaca: OnFailure, absenta, cazurile neinregistrate raman doar in jurnal.
-  { has_env SOC_DISCORD_WEBHOOK && get_env SOC_DISCORD_WEBHOOK | grep -qE '^https?://'; } \
+  { has_env SOC_DISCORD_WEBHOOK && grep -qE '^https?://' <<< "$(get_env SOC_DISCORD_WEBHOOK)"; } \
     || warnf "SOC_DISCORD_WEBHOOK lipseste sau nu e o adresa http(s): omul NU e paginat de nimic (notify.py)"
   has_env LABEL_UI_SECRET || warnf "LABEL_UI_SECRET lipseste: sesiunile interfetei se pierd la fiecare repornire"
   has_env LABEL_UI_PASSWORD || has_env LABEL_UI_USERS || warnf "nici LABEL_UI_PASSWORD, nici LABEL_UI_USERS: nimeni nu se poate autentifica in interfata"
@@ -1218,7 +1218,7 @@ step_verify() {
   say "verify 3/7. Unitatile instalate = cele din depozit"
   want=$(grep '^ExecStart=' "$ROOT/deploy/soc-orchestrator.service")
   have=$(grep '^ExecStart=' "$SYSTEMD_DIR/soc-orchestrator.service" 2>/dev/null || true)
-  if printf '%s\n' "$have" | grep -q '^ExecStart=/usr/bin/env SHADOW_MODE=true '; then
+  if grep -q '^ExecStart=/usr/bin/env SHADOW_MODE=true ' <<< "$have"; then
     ok "ExecStart-ul instalat al orchestratorului forteaza SHADOW_MODE=true"
   else
     bad "ExecStart-ul instalat al orchestratorului NU forteaza SHADOW_MODE=true (sau unitatea lipseste)"
@@ -1320,7 +1320,7 @@ step_rollback() {
     sudo systemctl restart soc-orchestrator
     sleep 20
     systemctl is-active --quiet soc-orchestrator || die "soc-orchestrator nu ruleaza (journalctl -u soc-orchestrator)"
-    systemctl cat soc-orchestrator | grep -q '^ExecStart=/usr/bin/env SHADOW_MODE=true ' || die "ExecStart fara SHADOW_MODE=true"
+    grep -q '^ExecStart=/usr/bin/env SHADOW_MODE=true ' < <(systemctl cat soc-orchestrator) || die "ExecStart fara SHADOW_MODE=true"
     ok "soc-orchestrator repornit; SHADOW_MODE fortat"
   else
     note "OMUL, cu sudo: bash deploy/install.sh rollback --systemd   (opreste soc-learn*, reporneste orchestratorul)"

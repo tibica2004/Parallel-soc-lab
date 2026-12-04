@@ -16,9 +16,9 @@ if [ ! -d "$DST/.git" ]; then
 fi
 cd "$DST"
 git sparse-checkout init --no-cone
-printf '%s\n' $(for t in $TECH; do echo "/atomics/$t/"; done) > .git/info/sparse-checkout
+for t in $TECH; do printf '/atomics/%s/\n' "$t"; done > .git/info/sparse-checkout
 git checkout --quiet "$COMMIT"
-echo "ART la $(git rev-parse --short HEAD); tehnici: $(ls atomics | wc -l)"
+echo "ART la $(git rev-parse --short HEAD); tehnici: $(find atomics -mindepth 1 -maxdepth 1 ! -name '.*' | wc -l)"
 install -d -o root -g root -m 755 /opt/soc
 install -o root -g root -m 755 "$SRC/art_runner.py" /opt/soc/art_runner.py
 PRE=/root/soc-pre-art-$(date -u +%Y%m%dT%H%M%SZ)

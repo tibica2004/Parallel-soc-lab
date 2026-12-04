@@ -40,4 +40,4 @@ if id svc_deploy >/dev/null 2>&1; then
     echo "ATENTIE: utilizatorul svc_deploy exista pe host; momeala nu mai e momeala." >&2
 fi
 ls -l "$F"
-echo "Momeala plantata. Verificare HTTP: curl -s -o /dev/null -w '%{http_code}\n' http://localhost/.env.bak"
+printf '%s\n' "Momeala plantata. Verificare HTTP: curl -s -o /dev/null -w '%{http_code}\n' http://localhost/.env.bak"
