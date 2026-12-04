@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-import elastic_tools as T
+from elasticlab.tier2 import elastic_tools as T
 
 
 class _Boom(Exception):

@@ -1,5 +1,5 @@
 """Pasul 8.2: prompturile sunt versionate; o schimbare fara bump pica aici (si orchestratorul refuza)."""
-import prompts as P
+from elasticlab.core import prompts as P
 
 
 def test_registrul_se_rezolva():
@@ -42,7 +42,8 @@ def test_toate_constantele_de_prompt_sunt_in_registru():
     import re
     registered = {(mod, name) for mod, name in P.REGISTRY.values() if mod != "file"}
     missing = []
-    for mod in ("hunt_path", "fast_path", "l1_agent", "hunt", "rules", "tier3"):
+    for mod in ("elasticlab.tier2.hunt_path", "elasticlab.tier1.fast_path", "elasticlab.tier1.l1_agent",
+                "elasticlab.tier3.hunt", "elasticlab.tier3.rules", "elasticlab.tier3.tier3"):
         m = importlib.import_module(mod)
         for name, val in vars(m).items():
             if re.match(r"^[A-Z0-9_]+(_PROMPT|_NOTE|_RULES)$", name) and isinstance(val, str) \

@@ -4,7 +4,7 @@ import importlib.util
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import gate_metrics as G
+from elasticlab.eval import gate_metrics as G
 
 ROOT = Path(__file__).resolve().parent.parent
 _loader = importlib.machinery.SourceFileLoader("soc_yara_scan", str(ROOT / "deploy/web-prod/yara/soc-yara-scan"))

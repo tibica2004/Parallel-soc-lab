@@ -32,10 +32,10 @@ sys.path.insert(0, str(ROOT))
 
 import yaml  # noqa: E402
 
-import hunt_path  # noqa: E402
-from elastic_tools import HUNT_TOOLS  # noqa: E402
-from llm import ROLES  # noqa: E402
-from schemas import EntityType, RarityFinding  # noqa: E402
+from elasticlab.tier2 import hunt_path  # noqa: E402
+from elasticlab.tier2.elastic_tools import HUNT_TOOLS  # noqa: E402
+from elasticlab.core.llm import ROLES  # noqa: E402
+from elasticlab.contracts.schemas import EntityType, RarityFinding  # noqa: E402
 
 from langchain_openai import ChatOpenAI  # noqa: E402
 

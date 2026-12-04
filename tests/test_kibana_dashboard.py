@@ -5,7 +5,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-import metrics
+from elasticlab.ops import metrics
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("build_dashboard", ROOT / "deploy/kibana/build_dashboard.py")

@@ -1,5 +1,5 @@
 """enrich.py: rezumatul alertelor corelate si interogarea parametrizata."""
-import enrich
+from elasticlab.tier1 import enrich
 
 
 def _a(uuid, rule, sev):

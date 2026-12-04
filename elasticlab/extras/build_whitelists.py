@@ -5,7 +5,8 @@ din baseline-ul REAL de 7 zile, nu din intuitie. Scrie data/behavioral-whitelist
 pe care behavioral_rules.py il citeste la construirea regulilor inainte de import.
 
 Fara asta, regula c ar alerta pe apache2/php-fpm insusi (zgomot masiv). Se ruleaza pe
-es-node-1 inainte de importul regulilor, si ori de cate ori baseline-ul se schimba.
+es-node-1 inainte de importul regulilor, si ori de cate ori baseline-ul se schimba:
+`python3 -m elasticlab.extras.build_whitelists` (din radacina depozitului).
 
 Doar CITIRE din ES (logs-endpoint.events.*). Nicio scriere in ES. Niciun model.
 Praguri: ultimele BASELINE_DAYS zile, min_doc_count executabile/IP-uri recurente, ca o

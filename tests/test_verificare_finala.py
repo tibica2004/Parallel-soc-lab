@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-import label_ui
-import orchestrator
+from elasticlab.apps import label_ui
+from elasticlab.apps import orchestrator
 from elasticlab.contracts.learning import ModelState, Transition
 from elasticlab.core import classifier
 from elasticlab.core import llm

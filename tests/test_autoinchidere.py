@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-import orchestrator
+from elasticlab.apps import orchestrator
 from elasticlab.contracts.autonomy import AutonomyEvent, EarnedEvidence, RollbackTrigger
 from elasticlab.ops import kibana_close as KC
 from elasticlab.store import models as M
@@ -497,7 +497,7 @@ def test_label_ui_eticheta_de_atac_pe_verdict_cheama_rollback(monkeypatch):
     monkeypatch.setattr(KC, "reopen_after_human_label", lambda es, **k: calls.append(k))
     es = U.FakeES()
     es.docs["doc1"]["chain_id"] = "12345678-1234-1234-1234-123456789abc"
-    import label_ui
+    from elasticlab.apps import label_ui
     c = TestClient(label_ui.create_app(password=U.PW, es=es, session_secret="s" * 32), follow_redirects=False)
     csrf = U._login(c)
     assert c.post("/v/doc1/label", data={"ground_truth": "attack", "csrf": csrf}).status_code == 303

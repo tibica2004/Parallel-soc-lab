@@ -5,7 +5,7 @@ import pytest
 from elasticsearch import ConflictError
 from fastapi.testclient import TestClient
 
-import label_ui
+from elasticlab.apps import label_ui
 
 PW = "parola-de-test-lunga"
 XSS = '<script>alert(1)</script>'

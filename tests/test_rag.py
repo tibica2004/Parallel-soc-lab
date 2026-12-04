@@ -6,7 +6,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-import rag
+from elasticlab.tier1 import rag
 
 ROOT = Path(__file__).resolve().parent.parent
 

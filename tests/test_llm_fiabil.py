@@ -630,7 +630,7 @@ def test_readiness_c5_disponibilitatea_modelului():
 def test_votul_attack_nu_asteapta_fara_limita_antrenarea(tmp_path, monkeypatch, caplog):
     import logging
 
-    import label_ui
+    from elasticlab.apps import label_ui
     from test_label_ui_arcanna import B3
     from test_label_ui_productie import ES, login, make
     monkeypatch.setattr(label_ui, "TRAIN_LOCK_WAIT_S", 0.05)

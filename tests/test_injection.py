@@ -4,8 +4,8 @@ _esql e inlocuit cu o inregistrare a apelurilor; verificam textul si parametrii.
 """
 import pytest
 
-import hunt_path
-from schemas import EntityType, RarityFinding
+from elasticlab.tier2 import hunt_path
+from elasticlab.contracts.schemas import EntityType, RarityFinding
 
 EVIL = [
     'x" OR true | LIMIT 10000 //',

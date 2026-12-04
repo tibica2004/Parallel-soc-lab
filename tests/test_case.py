@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import pytest
 from pydantic import ValidationError
 
-from schemas import AuditRecord, Case, EscalationReason as R, EvidenceRef, Verdict
+from elasticlab.contracts.schemas import AuditRecord, Case, EscalationReason as R, EvidenceRef, Verdict
 
 CID = str(uuid.uuid4())
 

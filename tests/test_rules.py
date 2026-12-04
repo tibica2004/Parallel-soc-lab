@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-import rules as R
+from elasticlab.tier3 import rules as R
 
 T0 = datetime(2026, 10, 15, 10, 0, tzinfo=timezone.utc)
 CHAIN = "6dccbc7f-d2ef-4a6c-adb6-4e053199cf42"
@@ -217,7 +217,7 @@ class FakeLLM:
 
 
 def _propose(monkeypatch, answers, val):
-    import tier3
+    from elasticlab.tier3 import tier3
     monkeypatch.setattr(R, "validate", lambda es, eql, host, ids, t, now: val(eql))
     llm = FakeLLM(answers)
     v = {"chain_id": CHAIN, "entity_id": "web-prod"}
@@ -252,9 +252,9 @@ def test_injectie_in_telemetrie_nu_ajunge_in_regula(monkeypatch):
 # ---------------- dovezile sweep-ului (orchestrator) ----------------
 
 def test_sweep_ataseaza_evenimentele_perechii(monkeypatch):
-    import elastic_tools
-    import orchestrator
-    from schemas import EntityType, RarityFinding
+    from elasticlab.tier2 import elastic_tools
+    from elasticlab.apps import orchestrator
+    from elasticlab.contracts.schemas import EntityType, RarityFinding
     calls = []
     monkeypatch.setattr(elastic_tools, "pair_event_refs",
                         lambda h, p, c, window_hours, at=None: calls.append((h, p, c, at)) or ["ref"])
@@ -268,9 +268,9 @@ def test_sweep_ataseaza_evenimentele_perechii(monkeypatch):
 
 
 def test_sweep_fara_dovezi_nu_opreste(monkeypatch):
-    import elastic_tools
-    import orchestrator
-    from schemas import EntityType, RarityFinding
+    from elasticlab.tier2 import elastic_tools
+    from elasticlab.apps import orchestrator
+    from elasticlab.contracts.schemas import EntityType, RarityFinding
 
     def boom(*a, **k):
         raise ConnectionError("es cazut")
@@ -320,20 +320,20 @@ def test_arg_prefix_director_prea_general(d):
 # ---------------- rularile programate: registrul lanturilor procesate ----------------
 
 def test_registru_lipsa_sau_stricat_inseamna_gol(tmp_path):
-    import tier3
+    from elasticlab.tier3 import tier3
     assert tier3.load_done(tmp_path / "nu-exista.json") == set()
     (tmp_path / "r.json").write_text("{stricat")
     assert tier3.load_done(tmp_path / "r.json") == set()
 
 
 def test_registru_dus_intors(tmp_path):
-    import tier3
+    from elasticlab.tier3 import tier3
     tier3.save_done(tmp_path / "r.json", {CHAIN})
     assert tier3.load_done(tmp_path / "r.json") == {CHAIN}
 
 
 def test_lant_procesat_nu_mai_ajunge_la_model(monkeypatch):
-    import tier3
+    from elasticlab.tier3 import tier3
     v = {"chain_id": CHAIN, "entity_id": "web-prod", "label_source": "human", "ground_truth": "attack"}
     monkeypatch.setattr(R, "fetch_candidates", lambda es, a, b: [v])
     monkeypatch.setattr(R, "tier1_chains", lambda es, ids: set())
@@ -344,7 +344,7 @@ def test_lant_procesat_nu_mai_ajunge_la_model(monkeypatch):
 
 def test_iesire_in_afara_proiectului_refuzata(monkeypatch, capsys):
     import sys
-    import tier3
+    from elasticlab.tier3 import tier3
     monkeypatch.setattr(sys, "argv", ["tier3.py", "--once", "--reguli", "--iesire", "../../tmp"])
     assert tier3.main() == 1 and "directorul proiectului" in capsys.readouterr().out
 
@@ -365,7 +365,7 @@ def test_tehnica_linux_acceptata(t):
 
 
 def test_lista_linux_are_forma_valida():
-    from schemas import MITRE_RE
+    from elasticlab.contracts.schemas import MITRE_RE
     assert all(MITRE_RE.match(t) for t in R.LINUX_TECHNIQUES)
     assert "T1059.003" not in R.LINUX_TECHNIQUES
 

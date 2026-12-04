@@ -5,9 +5,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
-import executor as X
-from policy import Decision
-from schemas import ActionPlan, ActionType, AuditRecord, PlanStep, Verdict
+from elasticlab.core import executor as X
+from elasticlab.core.policy import Decision
+from elasticlab.contracts.schemas import ActionPlan, ActionType, AuditRecord, PlanStep, Verdict
 
 NOW = datetime(2026, 10, 15, 12, 0, tzinfo=timezone.utc)
 GOOD = X.LabelStats(labeled=60, tp=59, fp=1, fn_recent=0)
@@ -167,7 +167,7 @@ def test_planul_intra_in_audit():
 # ---------------- orchestratorul ----------------
 
 def test_orchestrator_eroare_la_plan_nu_pierde_auditul(monkeypatch):
-    import orchestrator
+    from elasticlab.apps import orchestrator
     monkeypatch.setattr(orchestrator, "make_plan", lambda v, d: (_ for _ in ()).throw(RuntimeError("x")))
     saved = {}
     monkeypatch.setattr(orchestrator, "persist", lambda *a, **k: saved.update(k))
@@ -177,7 +177,7 @@ def test_orchestrator_eroare_la_plan_nu_pierde_auditul(monkeypatch):
 
 
 def test_orchestrator_tinta_invalida_ramane_la_om(monkeypatch):
-    import orchestrator
+    from elasticlab.apps import orchestrator
     monkeypatch.setattr(X, "fetch_stats", lambda es, a, now: None)
     monkeypatch.setattr(X, "fetch_criticality", lambda es, h: "high")
     monkeypatch.setattr(X, "fetch_agent_id", lambda es, h: None)

@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from elasticsearch import NotFoundError
 
-import orchestrator
+from elasticlab.apps import orchestrator
 from elasticlab.bus.base import MAX_ERRORS, InProcessBus
 from elasticlab.bus.rabbitmq import RECONNECT_COOLDOWN_S, RabbitBus
 from elasticlab.contracts.messages import RezumatTier2
@@ -51,7 +51,7 @@ def _fast(monkeypatch, invoke=None):
     invoke = invoke or (lambda inp, config=None: {"verdict": _verdict(), "narrative": "",
                                                   "floor_applied": False,
                                                   "context": {"pair_in_baseline": True}})
-    swap_module(monkeypatch, "fast_path", types.SimpleNamespace(
+    swap_module(monkeypatch, "elasticlab.tier1.fast_path", types.SimpleNamespace(
         build_fast_path=lambda: types.SimpleNamespace(invoke=invoke),
         lookup_asset=lambda h: {"criticality": "high"}))
 

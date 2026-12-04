@@ -1,5 +1,5 @@
 """Validatorul setului de ablatie: functie pura, fara ES si fara model."""
-import check_scenarios as C
+from elasticlab.eval import check_scenarios as C
 
 R = {"RCE: Web server spawns shell"}
 

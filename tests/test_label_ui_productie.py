@@ -14,7 +14,7 @@ from elasticsearch import ApiError, ConflictError, NotFoundError, TransportError
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-import label_ui
+from elasticlab.apps import label_ui
 from elasticlab.core import pipelines
 from elasticlab.eval import labeling
 from elasticlab.store import buckets as BK

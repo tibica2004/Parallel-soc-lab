@@ -6,10 +6,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-import cycle_metrics
-import orchestrator
-import policy
-from schemas import ActionType, Verdict
+from elasticlab.ops import cycle_metrics
+from elasticlab.apps import orchestrator
+from elasticlab.core import policy
+from elasticlab.contracts.schemas import ActionType, Verdict
 
 
 def _verdict() -> Verdict:

@@ -4,7 +4,7 @@ from datetime import datetime
 import pytest
 from pydantic import ValidationError
 
-import maintenance as M
+from elasticlab.core import maintenance as M
 
 
 def T(s):
@@ -89,7 +89,7 @@ def test_covers_cere_toate_momentele():
 
 
 def test_fast_path_foloseste_ora_evenimentului():
-    import fast_path
+    from elasticlab.tier1 import fast_path
     alert = {"kibana.alert.original_time": "2026-10-18T03:00:00Z", "@timestamp": "2026-10-18T09:00:00Z"}
     assert fast_path.in_maintenance_window(asset(SUN), fast_path.event_time(alert))
     assert fast_path.event_time({"@timestamp": "x"}) == "x"
@@ -110,7 +110,7 @@ class _FakeES:
 
 
 def _hunt_case(first, last, who="tiberiu"):
-    from schemas import Case, EscalationReason, HuntMatch
+    from elasticlab.contracts.schemas import Case, EscalationReason, HuntMatch
     return Case(chain_id="00000000-0000-4000-8000-000000000001", origin="tier3_hunt", host="web-prod",
                 escalation_reasons=[EscalationReason.HUNT_MATCH],
                 hunt_match=HuntMatch(technique="T1053.003", template_id="cron_write", what="crontab -e",
@@ -119,7 +119,7 @@ def _hunt_case(first, last, who="tiberiu"):
 
 @pytest.fixture
 def prefetch(monkeypatch):
-    import hunt_path
+    from elasticlab.tier2 import hunt_path
     inv = {"normal_admins": ["tiberiu"], "maintenance_windows": [SUN]}
     monkeypatch.setattr(hunt_path, "ES", _FakeES(inv))
     monkeypatch.setattr(hunt_path, "execution_facts", lambda f: {"resolved": False})
@@ -142,7 +142,7 @@ def test_tier2_utilizator_necunoscut_nu_e_admin(prefetch):
 
 
 def test_tier2_fara_ora_e_in_afara(prefetch):
-    from schemas import RarityFinding
+    from elasticlab.contracts.schemas import RarityFinding
     f = RarityFinding(kind="new_parent_child", entity_type="host", entity_id="web-prod",
                       detail={"parent": "bash", "child": "crontab"}, rarity_score=1.0)
     assert prefetch(f)["in_maintenance_window"] is False

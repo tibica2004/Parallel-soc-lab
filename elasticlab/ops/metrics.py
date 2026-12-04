@@ -21,8 +21,8 @@ documente plate, cate unul per nivel, scrise in soc-metrics: Kibana doar le
 afiseaza (ultima valoare, medie in timp), fara formule.
 
     source env.sh
-    python3 metrics.py --zile 7            # tipareste
-    python3 metrics.py --zile 7 --scrie    # si scrie instantaneul in soc-metrics
+    python3 -m elasticlab.ops.metrics --zile 7            # tipareste
+    python3 -m elasticlab.ops.metrics --zile 7 --scrie    # si scrie instantaneul in soc-metrics
 """
 
 from __future__ import annotations

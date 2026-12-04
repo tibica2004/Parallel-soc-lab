@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-import label_ui
+from elasticlab.apps import label_ui
 from elasticlab.contracts.learning import (LabeledBucket, ModelRecord, ModelState, Thresholds,
                                            ValidationMetrics)
 from elasticlab.core import classifier, pipelines

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-import static_triage as st
+from elasticlab.extras import static_triage as st
 
 FID = "a" * 64
 
@@ -188,7 +188,7 @@ def test_rsync_exclude_momelile_inaintea_includerii():
 
 
 def test_momelile_din_honeytokens_sunt_excluse():
-    import honeytokens as h
+    from elasticlab.core import honeytokens as h
     for f in (h.WP_CONFIG, h.DECOY_FILE, h.DECOY_SQL):
         assert f.removeprefix("/var/www/html") in st.SYNC_EXCLUDES
 

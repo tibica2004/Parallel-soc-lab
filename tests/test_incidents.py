@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
-import incidents as I
+from elasticlab.tier3 import incidents as I
 
 T0 = datetime(2026, 10, 13, 10, 0, tzinfo=timezone.utc)
 

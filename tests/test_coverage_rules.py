@@ -2,10 +2,10 @@
 (OpenCyber -> web-prod). Reguli de prag (threshold) pentru enumerarea de
 continut si brute-force-ul pe autentificare, plus suportul de threshold din
 builder-ul de payload. Pur: fara ES, fara model, fara retea."""
-import honeytokens as H
-import sensor_rules as S
-from escalation import should_escalate
-from schemas import EscalationReason as R, Verdict
+from elasticlab.core import honeytokens as H
+from elasticlab.tier1 import sensor_rules as S
+from elasticlab.core.escalation import should_escalate
+from elasticlab.contracts.schemas import EscalationReason as R, Verdict
 
 THRESHOLD = ("soc-web-content-enum", "soc-http-auth-bruteforce", "soc-ssh-bruteforce")
 QUERY_NEW = ("soc-web-sqli-attempt",)

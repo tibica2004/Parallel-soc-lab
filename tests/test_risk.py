@@ -1,7 +1,7 @@
 """plann.md A3: scorul de risc pe entitate — decadere, ponderi, excluderi, cooldown (pur)."""
 from datetime import datetime, timedelta, timezone
 
-import risk as R
+from elasticlab.tier2 import risk as R
 
 NOW = datetime(2026, 11, 2, 16, 0, tzinfo=timezone.utc)
 
@@ -55,7 +55,7 @@ def test_sweep_cu_es_fals(tmp_path, monkeypatch):
 # --- faza 22 L: o singura sursa pentru IP-urile proprii ---------------------------------------
 
 def test_excluded_ips_aceeasi_sursa_ca_honeytokens(monkeypatch):
-    import honeytokens
+    from elasticlab.core import honeytokens
     monkeypatch.delenv("WP_SELF_IPS", raising=False)
     monkeypatch.delenv("BENIGN_GEN_IPS", raising=False)
     got = R.excluded_ips()

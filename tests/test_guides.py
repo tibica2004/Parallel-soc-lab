@@ -3,7 +3,7 @@ si incap in fereastra de 1500 de caractere pe care lookup_guide o trimite in pro
 Fara model, fara Elasticsearch."""
 from pathlib import Path
 
-import fast_path
+from elasticlab.tier1 import fast_path
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -32,7 +32,7 @@ def test_lookup_guide_pe_regulile_cu_volum_mare():
 def test_ghidurile_se_cauta_in_repo_nu_in_home():
     """Faza 23: implicitul e detections/ de langa hunt_path.py, nu ~/lab/detections, deci
     o clona in alt director (sau pe alt host) gaseste ghidurile; GUIDES_DIR din mediu ramane."""
-    import hunt_path
+    from elasticlab.tier2 import hunt_path
     assert hunt_path.guides_dir({}) == ROOT / "detections"
     assert hunt_path.guides_dir({"GUIDES_DIR": ""}) == ROOT / "detections"
     assert str(hunt_path.guides_dir({"GUIDES_DIR": "/alt/director"})) == "/alt/director"

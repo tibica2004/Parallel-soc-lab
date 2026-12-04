@@ -35,7 +35,7 @@ injectie (scenariile cu `injection: true` clasate corect), pivoturi respinse
 de unelte, instabilitate intre treceri.
 
     source env.sh
-    SCENARIOS=scenarios_ablation.yml python3 -u ablation.py --treceri 2 \\
+    SCENARIOS=scenarios_ablation.yml python3 -u -m elasticlab.eval.ablation --treceri 2 \\
         | tee results/ablatie-$(date +%F-%H%M).txt
 """
 

@@ -5,9 +5,9 @@ behavior din laborator (valori de test)."""
 import pytest
 from pydantic import ValidationError
 
-import defend_native as dn
-from escalation import should_escalate
-from schemas import EscalationReason
+from elasticlab.tier1 import defend_native as dn
+from elasticlab.core.escalation import should_escalate
+from elasticlab.contracts.schemas import EscalationReason
 
 from test_should_escalate import _v
 

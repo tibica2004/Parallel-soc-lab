@@ -3,7 +3,7 @@ Fara model si fara Elasticsearch."""
 import importlib.util
 from pathlib import Path
 
-import prompt_injection as PI
+from elasticlab.eval import prompt_injection as PI
 
 _P = Path(__file__).resolve().parent.parent / "experiments" / "direct_baseline.py"
 _spec = importlib.util.spec_from_file_location("direct_baseline", _P)

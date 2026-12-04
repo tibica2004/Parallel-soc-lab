@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-import honeytokens as H
-import sensor_rules as S
-from escalation import should_escalate  # noqa: F401  (motivul vine prin is_sensor_alert)
+from elasticlab.core import honeytokens as H
+from elasticlab.tier1 import sensor_rules as S
+from elasticlab.core.escalation import should_escalate  # noqa: F401  (motivul vine prin is_sensor_alert)
 
 ROOT = Path(__file__).resolve().parents[1]
 AIDE_DIR = ROOT / "deploy" / "web-prod" / "aide"

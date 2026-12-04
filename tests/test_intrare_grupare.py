@@ -296,7 +296,7 @@ def test_peste_limita_un_singur_sumar():
 
 
 def test_orchestratorul_pe_intake_judeca_notifica_si_muta_cursorul(monkeypatch):
-    import orchestrator
+    from elasticlab.apps import orchestrator
     rid = next(iter(honeytokens.RULES))
     alerts = [synthetic.alert(T0 + timedelta(seconds=i), rule="R", entity=f"p{i % 7}", idx=i)
               for i in range(40)]
@@ -329,7 +329,7 @@ def test_orchestratorul_pe_intake_judeca_notifica_si_muta_cursorul(monkeypatch):
 
 
 def test_persist_nu_pagineaza_a_doua_oara_dupa_notificarea_la_intrare(monkeypatch):
-    import orchestrator
+    from elasticlab.apps import orchestrator
     from elasticlab.core.escalation import EscalationDecision
     from elasticlab.contracts.schemas import EscalationReason, Verdict
     w = types.SimpleNamespace(index=lambda **k: None)
@@ -351,7 +351,7 @@ def test_persist_nu_pagineaza_a_doua_oara_dupa_notificarea_la_intrare(monkeypatc
 
 
 def test_potopul_scrie_un_singur_verdict_escaladat_din_cod(monkeypatch):
-    import orchestrator
+    from elasticlab.apps import orchestrator
     from elasticlab.contracts.schemas import EscalationReason
     rec = []
     monkeypatch.setattr(orchestrator, "_record", lambda *a, **k: rec.append((a, k)))
@@ -373,7 +373,7 @@ def test_potopul_scrie_un_singur_verdict_escaladat_din_cod(monkeypatch):
 
 
 def test_potopul_nescris_nu_e_marcat_vazut(monkeypatch):
-    import orchestrator
+    from elasticlab.apps import orchestrator
 
     def boom(*a, **k):
         raise RuntimeError("ES cazut")
@@ -391,7 +391,7 @@ def test_potopul_nescris_nu_e_marcat_vazut(monkeypatch):
                                       ("queue", False), ("altceva", False)])
 def test_comutatorul_soc_pipeline(monkeypatch, value, ok):
     import sys
-    import orchestrator
+    from elasticlab.apps import orchestrator
     monkeypatch.setenv("SOC_PIPELINE", value)
     monkeypatch.setenv("ES_WRITER_API_KEY", "test")     # pornirea cere cheia de scriere (startup_problems)
     monkeypatch.setattr(orchestrator.notify, "notify_human", lambda *a, **k: False)
@@ -404,6 +404,6 @@ def test_comutatorul_soc_pipeline(monkeypatch, value, ok):
 
 
 def test_implicit_ramane_legacy(monkeypatch):
-    import orchestrator
+    from elasticlab.apps import orchestrator
     monkeypatch.delenv("SOC_PIPELINE", raising=False)
     assert orchestrator.pipeline() == "legacy"

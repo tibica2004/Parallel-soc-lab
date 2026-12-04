@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from elasticsearch import ConflictError, ConnectionTimeout, NotFoundError
 
-import orchestrator
+from elasticlab.apps import orchestrator
 from elasticlab.contracts.learning import LabeledBucket, ModelRecord, ModelState, ValidationMetrics
 from elasticlab.contracts.schemas import Verdict
 from elasticlab.core import classifier, degraded, decision_points as DP, pipelines
@@ -229,7 +229,7 @@ class World:
             tag=lambda ids, tag: self.tags.append((tuple(ids), tag)) or True))
         m.setattr(orchestrator, "_RECORD_RETRIES", type(orchestrator._RECORD_RETRIES)())
         m.setattr(orchestrator, "_RECORD_STALL", {"n": 0})
-        swap_module(m, "fast_path", types.SimpleNamespace(
+        swap_module(m, "elasticlab.tier1.fast_path", types.SimpleNamespace(
             build_fast_path=lambda: self.graph, lookup_asset=lambda h: {"criticality": "high"}))
         m.setattr(T, "build_prefetched", lambda config=None: self.graph)
         m.setattr(orchestrator, "_cascade_runtime", self._runtime)

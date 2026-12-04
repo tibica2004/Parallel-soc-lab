@@ -1,9 +1,9 @@
 """Anomalii statistice (faza 12): beaconing si DNS. Functii pure + I/O cu ES fals."""
 import pytest
 
-import anomalies as A
-import orchestrator
-from schemas import EntityType, RarityFinding
+from elasticlab.tier2 import anomalies as A
+from elasticlab.apps import orchestrator
+from elasticlab.contracts.schemas import EntityType, RarityFinding
 
 T0 = 1_760_000_000.0
 

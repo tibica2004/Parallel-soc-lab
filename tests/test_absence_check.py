@@ -4,9 +4,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
-import absence_check as A
-import notify
-import orchestrator
+from elasticlab.ops import absence_check as A
+from elasticlab.ops import notify
+from elasticlab.apps import orchestrator
 
 NOW = datetime(2026, 10, 30, 9, 0, tzinfo=timezone.utc)
 

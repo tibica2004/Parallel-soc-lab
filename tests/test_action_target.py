@@ -5,9 +5,9 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-import fast_path
-import hunt_path
-from schemas import ActionType, Case, EscalationReason, RarityFinding, Verdict, screen_action_target
+from elasticlab.tier1 import fast_path
+from elasticlab.tier2 import hunt_path
+from elasticlab.contracts.schemas import ActionType, Case, EscalationReason, RarityFinding, Verdict, screen_action_target
 
 # entity_id de proces din Elastic Defend (base64): cazul real din poarta din 2026-11-17 13:28
 B64_ENTITY = "Kw1Y4COo3NG/M4W+r5fQ=="

@@ -6,8 +6,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-import benign_gen as bg
-import fp_rate as fr
+from elasticlab.extras import benign_gen as bg
+from elasticlab.ops import fp_rate as fr
 
 T0 = datetime(2026, 11, 2, 10, 0, 0, tzinfo=timezone.utc)
 

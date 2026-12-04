@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-import fast_path
-import orchestrator
-import sensor_rules as S
-from escalation import should_escalate
-from schemas import EscalationReason as R, Verdict
+from elasticlab.tier1 import fast_path
+from elasticlab.apps import orchestrator
+from elasticlab.tier1 import sensor_rules as S
+from elasticlab.core.escalation import should_escalate
+from elasticlab.contracts.schemas import EscalationReason as R, Verdict
 from tests.test_tier1_tier2 import FakeHunt, _alert, rec  # noqa: F401
 
 SHA = "a" * 64
@@ -220,7 +220,7 @@ def test_drift_doar_campurile_de_detectie():
 
 
 # --- pasul 12b: ModSecurity CRS (DetectionOnly) -----------------------------------------
-import sensor_rules as _S
+from elasticlab.tier1 import sensor_rules as _S
 
 _MS = ('[client 172.30.6.133:51234] [client 172.30.6.133] ModSecurity: Warning. Operator GE matched 20 '
        'at TX:anomaly_score. [file "/usr/share/modsecurity-crs/rules/REQUEST-949-BLOCKING-EVALUATION.conf"] '

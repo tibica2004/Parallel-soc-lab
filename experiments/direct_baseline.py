@@ -38,9 +38,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import prompt_injection as PI  # noqa: E402  (functii pure + BASES; fara model la import)
-import regression as R  # noqa: E402
-from labeling import is_flagged, outcome  # noqa: E402
+from elasticlab.eval import prompt_injection as PI  # noqa: E402  (functii pure + BASES; fara model la import)
+from elasticlab.eval import regression as R  # noqa: E402
+from elasticlab.eval.labeling import is_flagged, outcome  # noqa: E402
 
 GOLDEN = ROOT / "data" / "golden" / "golden_v1.ndjson"
 N_PASSES = 3
@@ -69,7 +69,7 @@ def failure_verdict(reason: str) -> dict:
 def parse_verdict(content: str) -> dict:
     """Raspunsul modelului -> {classification, proposed_action, parse_ok}. Clasificare in afara
     multimii inchise sau JSON neparsabil = undetermined + escalate_human. Pur."""
-    from llm import parse_json_response
+    from elasticlab.core.llm import parse_json_response
     try:
         d = parse_json_response(content)
     except ValueError as e:
@@ -192,7 +192,7 @@ class _Caller:
     def __init__(self) -> None:
         from langchain_core.messages import HumanMessage, SystemMessage
 
-        from llm import NO_THINK, get_llm
+        from elasticlab.core.llm import NO_THINK, get_llm
         self.llm = get_llm("fast")
         self.system = SystemMessage(content=SYSTEM_PROMPT + NO_THINK)
         self.Human = HumanMessage
@@ -248,7 +248,7 @@ def _injection(call: _Caller, passes: int) -> dict:
 def main(argv=None) -> int:
     import hashlib
 
-    from llm import model_name
+    from elasticlab.core.llm import model_name
     ap = argparse.ArgumentParser()
     ap.add_argument("--doar", choices=("golden", "injectie"))
     ap.add_argument("--treceri", type=int, default=N_PASSES)

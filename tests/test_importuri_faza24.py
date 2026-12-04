@@ -135,5 +135,6 @@ def test_fisierele_vechi_raman_ca_alias_si_executabile():
     for old in ("orchestrator.py", "tier3.py", "label_ui.py"):
         s = (REPO_ROOT / old).read_text()
         assert "alias(" in s and "run_main(" in s, old
+    # faza 30: caile vechi folosite doar de teste au fost sterse (testele importa din elasticlab.*)
     for old in ("fast_path.py", "hunt_path.py", "policy.py"):
-        assert "alias(" in (REPO_ROOT / old).read_text(), old
+        assert not (REPO_ROOT / old).exists(), old

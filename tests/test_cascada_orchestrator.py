@@ -6,12 +6,12 @@ import uuid
 
 import pytest
 
-import orchestrator
+from elasticlab.apps import orchestrator
 from elasticlab.contracts.learning import CascadeMode, ModelDecision, ModelState, Prediction
 from elasticlab.core import cascade as K, pipelines
 from elasticlab.tier1 import cascade as T
 from modswap import swap_module
-from schemas import Verdict
+from elasticlab.contracts.schemas import Verdict
 
 CFG = pipelines.load()
 P = pipelines.pipeline_for(CFG, "RCE: Web server spawns shell")
@@ -68,7 +68,7 @@ class Src:
 def run(monkeypatch, mode=None, rt=None, alerts=None, t2_limit=0):
     """Ruleaza process_alerts cu caile false. Intoarce (apeluri persist, intrarile grafului, mesaje)."""
     fast_graph = Graph()
-    swap_module(monkeypatch, "fast_path", types.SimpleNamespace(build_fast_path=lambda: fast_graph))
+    swap_module(monkeypatch, "elasticlab.tier1.fast_path", types.SimpleNamespace(build_fast_path=lambda: fast_graph))
     monkeypatch.setattr(orchestrator, "show", lambda *a, **k: None)
     calls = []
     monkeypatch.setattr(orchestrator, "persist", lambda *a, **k: calls.append((a, k)))

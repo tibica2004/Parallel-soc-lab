@@ -1,7 +1,7 @@
 """threat_intel.py: validarea intrarilor, extragerea indicatorilor, potrivirea exacta."""
 import pytest
 
-import threat_intel as ti
+from elasticlab.tier1 import threat_intel as ti
 
 ENTRIES = tuple(ti.parse_entries({"indicators": [
     {"type": "ip", "value": "203.0.113.0/24", "source": "lab", "confidence": "high"},

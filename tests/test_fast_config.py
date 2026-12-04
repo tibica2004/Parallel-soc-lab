@@ -1,7 +1,7 @@
 """fast_path: configuratiile base/A-D. base = productia de azi, neschimbata."""
 import pytest
 
-import fast_path as fp
+from elasticlab.tier1 import fast_path as fp
 
 
 def _nodes(cfg):
@@ -70,7 +70,7 @@ def test_fereastra_de_corelare():
 
 
 def test_fereastra_ajunge_in_interogare(monkeypatch):
-    import enrich
+    from elasticlab.tier1 import enrich
     seen = {}
     monkeypatch.setattr(fp, "build_context", lambda alert, history=True: {"execution": {}})
     monkeypatch.setattr(enrich, "enrich", lambda es, alert, w=30: seen.setdefault("w", w) and {})

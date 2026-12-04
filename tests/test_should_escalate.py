@@ -1,8 +1,8 @@
 """should_escalate: functie pura, fiecare motiv in parte si combinatiile."""
 import pytest
 
-from escalation import LOW_CONF, should_escalate
-from schemas import ActionType, Classification, EntityType, EscalationReason as R, Verdict
+from elasticlab.core.escalation import LOW_CONF, should_escalate
+from elasticlab.contracts.schemas import ActionType, Classification, EntityType, EscalationReason as R, Verdict
 
 
 def _v(cls="benign", conf=95):

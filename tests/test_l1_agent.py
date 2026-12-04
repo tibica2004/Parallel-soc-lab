@@ -4,9 +4,9 @@ import time
 
 from langchain_core.messages import AIMessage
 
-import l1_agent
-import tracing
-from l1_agent import AlertBoundTools, run_l1_agent, wrap_untrusted
+from elasticlab.tier1 import l1_agent
+from elasticlab.core import tracing
+from elasticlab.tier1.l1_agent import AlertBoundTools, run_l1_agent, wrap_untrusted
 
 ALERT = {"@timestamp": "2026-10-12T10:00:00Z", "host": {"name": "web-prod"},
          "process": {"entity_id": "ENT1", "parent": {"entity_id": "PAR1"},

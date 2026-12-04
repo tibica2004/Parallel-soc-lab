@@ -4,8 +4,8 @@ from datetime import datetime, timezone
 import pytest
 from pydantic import ValidationError
 
-import executor as X
-import readiness as R
+from elasticlab.core import executor as X
+from elasticlab.ops import readiness as R
 
 NOW = datetime(2026, 11, 3, tzinfo=timezone.utc)
 

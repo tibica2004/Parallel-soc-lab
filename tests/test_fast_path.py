@@ -1,5 +1,5 @@
 """fast_path: potrivire exacta pe regula in istoric si floor_applied din finalize."""
-import fast_path
+from elasticlab.tier1 import fast_path
 
 
 class FakeES:

@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-import behavioral_rules as B
-from escalation import should_escalate
-from schemas import EscalationReason as R, Verdict
+from elasticlab.tier1 import behavioral_rules as B
+from elasticlab.core.escalation import should_escalate
+from elasticlab.contracts.schemas import EscalationReason as R, Verdict
 
 
 def V(cls="benign", conf=99):

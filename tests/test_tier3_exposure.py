@@ -1,6 +1,6 @@
 """Vanatoarea de expunere WordPress (faza 18, bucata 2): driverul Tier 3 in dry-run,
 cu inventarul si atingerile Apache injectate (fara Elasticsearch, fara model)."""
-import tier3
+from elasticlab.tier3 import tier3
 
 
 class _FakeES:
@@ -14,7 +14,7 @@ class _FakeES:
 
 
 def _patch(monkeypatch, doc, touches, captured=None):
-    import elastic_tools
+    from elasticlab.tier2 import elastic_tools
 
     def fake_esql(q, params=None):
         if captured is not None:
@@ -92,7 +92,7 @@ def test_scrie_trimite_la_tier2_pana_la_buget(monkeypatch, tmp_path):
     _patch(monkeypatch, DOC, [
         {"source_ip": "203.0.113.9", "url_path": "/wp-content/plugins/akismet/x.php", "count": 4}])
     # fara WRITER real: scrierea in soc-hunts e prinsa si nu opreste
-    import orchestrator
+    from elasticlab.apps import orchestrator
     monkeypatch.setattr(orchestrator, "WRITER", None)
     rec = tier3.run_exposure(24, write=True, state_path=tmp_path / "s.json", tier2_budget=1, runner=_Runner())
     sent = [m for m in rec["matches"] if m["outcome"] == "tier2"]

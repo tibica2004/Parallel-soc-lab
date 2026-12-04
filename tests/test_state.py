@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from elasticsearch import ApiError, NotFoundError
 
-import state
+from elasticlab.store import state
 
 
 class _Meta:

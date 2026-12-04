@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import pytest
 
-import nday_watch as nd
-from nday_watch import VulnRecord
+from elasticlab.extras import nday_watch as nd
+from elasticlab.extras.nday_watch import VulnRecord
 
 
 def test_cvss_to_severity_boundaries():

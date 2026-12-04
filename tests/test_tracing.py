@@ -9,12 +9,12 @@ import pytest
 from langchain_core.messages import AIMessage
 from langgraph.prebuilt import ToolNode
 
-import degraded
-import elastic_tools
-import orchestrator
-import tracing
-from schemas import EvidenceRef, Verdict
-from modswap import swap_module  # faza 24: fals pe numele vechi si nou
+from elasticlab.core import degraded
+from elasticlab.tier2 import elastic_tools
+from elasticlab.apps import orchestrator
+from elasticlab.core import tracing
+from elasticlab.contracts.schemas import EvidenceRef, Verdict
+from modswap import swap_module  # faza 24: fals pe modulul din pachet
 
 TS = "2026-10-09T10:00:00.000Z"
 
@@ -150,7 +150,7 @@ def test_alerta_si_urma_devin_evidence_refs(monkeypatch):
         tool()
         tracing.record_llm("fast.verdict", 300, 1200)
         return {"verdict": _verdict(), "narrative": "", "context": {"pair_in_baseline": True}}
-    swap_module(monkeypatch, "fast_path", types.SimpleNamespace(
+    swap_module(monkeypatch, "elasticlab.tier1.fast_path", types.SimpleNamespace(
         build_fast_path=lambda: types.SimpleNamespace(invoke=invoke), lookup_asset=lambda h: {}))
     alert = {"@timestamp": TS, "host": {"name": "web-prod"}, "kibana.alert.rule.name": "R",
              "process": {"entity_id": "E1"}, "_soc_ref": {"index": ".internal.alerts-x", "id": "AL1"}}
@@ -200,7 +200,7 @@ def test_fetch_alerts_adauga_referinta(monkeypatch):
 
 
 def test_fast_path_inregistreaza_tokenii(monkeypatch):
-    import fast_path
+    from elasticlab.tier1 import fast_path
     resp = types.SimpleNamespace(content='{"classification":"benign","confidence":90}',
                                  usage_metadata={"total_tokens": 777})
     monkeypatch.setattr(fast_path, "llm_fast", types.SimpleNamespace(invoke=lambda msgs: resp))

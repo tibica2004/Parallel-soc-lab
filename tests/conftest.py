@@ -188,7 +188,7 @@ import pytest  # noqa: E402  (dupa stub-uri, dinadins)
 def _fara_retea_la_sanatate(monkeypatch):
     """Verificarea de sanatate a modelului nu are voie sa iasa in retea din teste.
     Implicit: modelul e sanatos. Testele de mod degradat o suprascriu."""
-    import degraded
+    from elasticlab.core import degraded
     monkeypatch.setattr(degraded, "llm_healthy", lambda role, fetch=None: True)
 
 

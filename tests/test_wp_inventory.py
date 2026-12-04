@@ -2,7 +2,7 @@
 si construirea documentului. Functii pure, fara ssh si fara Elasticsearch."""
 import json
 
-import wp_inventory as W
+from elasticlab.extras import wp_inventory as W
 
 
 def test_parse_plugin_json():
@@ -36,7 +36,7 @@ def test_build_doc_adauga_core_si_valideaza():
 
 
 def test_build_doc_se_potriveste_cu_motorul_de_expunere():
-    import exposure as E
+    from elasticlab.extras import exposure as E
     doc = W.build_doc("web-prod", "7.1.3",
                       [{"name": "akismet", "version": "5.0", "status": "active"}],
                       "2026-10-22T10:00:00+00:00")

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
-import label_ui
+from elasticlab.apps import label_ui
 from elasticlab.contracts.waf import WafTemplate as T
 from elasticlab.tier3 import waf as WAF
 from tests.test_waf_ciclu import doc_in

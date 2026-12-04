@@ -15,6 +15,8 @@ Principii:
 
 Secretul (URL-ul webhook) sta DOAR in soc.env pe es-node-1 (R16): nu in repo, nu pe
 web-prod. Fisierul asta il citeste din mediu.
+
+Test de mana (pe es-node-1, cu soc.env incarcat): python3 -m elasticlab.ops.notify "text"
 """
 
 from __future__ import annotations

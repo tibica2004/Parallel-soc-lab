@@ -7,7 +7,7 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-import label_ui
+from elasticlab.apps import label_ui
 
 PW = "parola-de-test-lunga"
 B1, B2, B3 = "b" + "1" * 24, "b" + "2" * 24, "b" + "3" * 24

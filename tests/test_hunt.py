@@ -7,10 +7,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
-import hunt as H
-import hunt_path
-import tier3
-from schemas import Case, EscalationReason as R
+from elasticlab.tier3 import hunt as H
+from elasticlab.tier2 import hunt_path
+from elasticlab.tier3 import tier3
+from elasticlab.contracts.schemas import Case, EscalationReason as R
 
 CID = str(uuid.uuid4())
 
@@ -185,7 +185,7 @@ class FakeRunner:
 
 
 def _run(monkeypatch, tmp_path, rows_by_tpl, write, budget=3, technique=None):
-    import elastic_tools
+    from elasticlab.tier2 import elastic_tools
     def fake_esql(q, params=None):
         if "BOOM" in rows_by_tpl:
             raise RuntimeError("index lipsa")
@@ -273,7 +273,7 @@ class FakeIncidents:
 
 
 def _nday(monkeypatch, tmp_path, rows_by_tpl, write, reqs):
-    import elastic_tools
+    from elasticlab.tier2 import elastic_tools
     def fake_esql(q, params=None):
         for tid, rows in rows_by_tpl.items():
             if tid == "BOOM" and "logs-suricata" in q:

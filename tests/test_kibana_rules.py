@@ -4,8 +4,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-import kibana_rules as K
-import rules as R
+from elasticlab.tier3 import kibana_rules as K
+from elasticlab.tier3 import rules as R
 
 NOW = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
 CHAIN = "54049f6e-4336-4c8b-b361-0c69902d38ea"
@@ -131,7 +131,7 @@ def test_fara_schimbare_fara_cerere():
 # ---------------- orchestratorul ignora alertele din shadow ----------------
 
 def test_orchestrator_exclude_alertele_shadow(monkeypatch):
-    import orchestrator
+    from elasticlab.apps import orchestrator
     seen = {}
 
     def search(**kw):

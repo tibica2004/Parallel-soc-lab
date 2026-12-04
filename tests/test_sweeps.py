@@ -2,10 +2,10 @@
 interogari fara valori din telemetrie. Elasticsearch inlocuit cu un fals."""
 import pytest
 
-import elastic_tools as E
-import hunt_path
-import orchestrator
-from schemas import EntityType, RarityFinding
+from elasticlab.tier2 import elastic_tools as E
+from elasticlab.tier2 import hunt_path
+from elasticlab.apps import orchestrator
+from elasticlab.contracts.schemas import EntityType, RarityFinding
 
 
 def test_novel_doar_cheile_nevazute():

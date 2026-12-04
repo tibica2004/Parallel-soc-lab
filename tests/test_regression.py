@@ -1,5 +1,5 @@
 """Pasul 8.3: metricile, schimbarile fata de baseline si determinismul (functii pure)."""
-import regression as R
+from elasticlab.eval import regression as R
 
 
 def _o(*outs):

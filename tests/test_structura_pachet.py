@@ -1,5 +1,6 @@
 """Faza 24: modulele mutate in elasticlab/ raman importabile pe vechile cai (acelasi obiect de modul),
-scripturile pornite direct merg, iar caile din ExecStart exista."""
+scripturile pornite direct merg, iar caile din ExecStart exista. Faza 30: raman doar caile vechi care au
+un folosit in afara testelor (ExecStart, Makefile, CI, scripturile din deploy/, comenzi documentate)."""
 from __future__ import annotations
 
 import importlib
@@ -25,8 +26,22 @@ def test_fisierul_subtire(old, new):
     target = REPO_ROOT / (new.replace(".", "/") + ".py")
     assert target.exists()
     assert f'alias(__name__, "{new}")' in stub and len(stub.splitlines()) <= 15
-    # scripturile rulate direct (ExecStart, Makefile) trec prin run_main
-    assert (f'run_main("{new}")' in stub) == bool(MAIN_RE.search(target.read_text(encoding="utf-8")))
+    # scripturile rulate direct (ExecStart, Makefile) trec prin run_main; faza 30: toate cele ramase
+    run = new
+    assert f'run_main("{run}")' in stub
+    assert MAIN_RE.search((REPO_ROOT / (run.replace(".", "/") + ".py")).read_text(encoding="utf-8"))
+
+
+# unde poate fi folosita o cale veche in afara testelor (faza 30, elasticlab/_compat.py)
+USERS = ("deploy/**/*", "Makefile", ".github/workflows/*.yml", "README.md", "CLAUDE.md", "DE_FACUT.md",
+         "docs/**/*.md")
+
+
+@pytest.mark.parametrize("old", sorted(MOVED))
+def test_fiecare_cale_veche_ramasa_are_un_folosit(old):
+    pat = re.compile(rf"(?<![\w/.-]){old}\.py\b")
+    hits = [p for g in USERS for p in REPO_ROOT.glob(g) if p.is_file() and pat.search(p.read_text(errors="ignore"))]
+    assert hits, f"{old}.py nu mai are niciun folosit in afara testelor: se sterge (si din MOVED)"
 
 
 def test_fiecare_fisier_subtire_e_in_moved():
@@ -54,7 +69,9 @@ def test_caile_din_execstart_exista():
 
 def test_elasticlab_nu_importa_pe_caile_vechi():
     """Altfel regula de importuri (.importlinter) nu ar vedea dependenta: numele vechi sunt module
-    din afara pachetului. (prompts.REGISTRY numeste modulele ca siruri; trece prin fisierele subtiri.)"""
+    din afara pachetului. Faza 30: si prompts.REGISTRY (modulele numite ca siruri) e pe caile din pachet."""
+    from elasticlab.core import prompts
+    assert all(mod == "file" or mod.startswith("elasticlab.") for mod, _ in prompts.REGISTRY.values())
     import ast
     bad = []
     for p in REPO_ROOT.glob("elasticlab/**/*.py"):

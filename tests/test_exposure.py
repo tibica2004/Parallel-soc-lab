@@ -2,7 +2,7 @@
 potrivirea pura intre versiunile instalate si lista de vulnerabilitati. Fara ES."""
 import pytest
 
-import exposure as X
+from elasticlab.extras import exposure as X
 
 
 @pytest.mark.parametrize("v,expect", [
@@ -154,7 +154,7 @@ def test_correlation_key_stabil():
 
 
 def test_make_exposure_case_valid():
-    from schemas import EscalationReason
+    from elasticlab.contracts.schemas import EscalationReason
     c = {"component": "akismet", "installed_version": "5.0", "cve": "CVE-2026-0002",
          "severity": "high", "source_ip": "203.0.113.9", "hits": 7, "sample_path": "/wp-content/plugins/akismet/x.php"}
     case = X.make_exposure_case(c, "web-prod", "12345678-1234-1234-1234-123456789abc")

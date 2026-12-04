@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import re
 
-import hunt_path
-from schemas import ActionType, EntityType, RarityFinding
+from elasticlab.tier2 import hunt_path
+from elasticlab.contracts.schemas import ActionType, EntityType, RarityFinding
 
 ROW = {"@timestamp": "2026-11-05T10:00:00Z", "user.name": "www-data", "process.executable": "/usr/bin/id",
        "process.command_line": "id", "process.parent.name": "dash", "process.working_directory": "/var/www",

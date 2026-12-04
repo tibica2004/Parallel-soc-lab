@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-import reader as R
-import wp_inventory as W
+from elasticlab.ops import reader as R
+from elasticlab.extras import wp_inventory as W
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE = ROOT / "deploy" / "web-prod" / "soc-reader" / "soc-reader-gate"
@@ -148,7 +148,7 @@ def test_codul_soc_nu_mai_intra_ca_tiberiu():
 
 
 def test_regula_kibana_pentru_refuzuri():
-    import sensor_rules as S
+    from elasticlab.tier1 import sensor_rules as S
     p = S.kibana_payload("soc-reader-denied")
     assert S.is_sensor_alert({"kibana.alert.rule.rule_id": "soc-reader-denied"})
     assert '(log.syslog.appname : "soc-reader-gate" or process.name : "soc-reader-gate")' in p["query"]

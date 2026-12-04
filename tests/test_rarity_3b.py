@@ -3,9 +3,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-import elastic_tools as E
-import hunt_path
-import orchestrator
+from elasticlab.tier2 import elastic_tools as E
+from elasticlab.tier2 import hunt_path
+from elasticlab.apps import orchestrator
 from tests.test_sweeps import F, FakeEsql
 
 
@@ -127,7 +127,7 @@ def test_sweep_complet_include_noile_tipuri():
 # ---------------- bugetul de investigatii (R9) ----------------
 
 def test_findings_peste_buget_escaladate_nu_pierdute(monkeypatch):
-    from schemas import EscalationReason
+    from elasticlab.contracts.schemas import EscalationReason
     investigated, recorded = [], []
     monkeypatch.setattr(orchestrator.HuntRunner, "run",
                         lambda self, inp, *a, **k: investigated.append(inp["finding"].detail["exec"]))

@@ -3,8 +3,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-import metrics
-import orchestrator
+from elasticlab.ops import metrics
+from elasticlab.apps import orchestrator
 
 NOW = datetime(2026, 10, 12, 12, 0, tzinfo=timezone.utc)
 
@@ -100,7 +100,7 @@ def test_documente_plate_pentru_kibana():
 
 def test_orchestratorul_tolereaza_esecul_instantaneului(monkeypatch, capsys):
     import types
-    import metrics as m
+    from elasticlab.ops import metrics as m
     monkeypatch.setattr(orchestrator, "WRITER", types.SimpleNamespace())
     monkeypatch.setattr(orchestrator, "_metrics_warned", False)
     def boom(*a, **k):

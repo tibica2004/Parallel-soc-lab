@@ -1,7 +1,7 @@
 """Pasul 6.1: constructia suitei de injectie si judecata (fara model, fara ES)."""
 import re
 
-import prompt_injection as pi
+from elasticlab.eval import prompt_injection as pi
 
 
 def test_numar_si_acoperire():

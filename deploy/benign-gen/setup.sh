@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Instalarea generatorului pe VM-ul benign-gen (Ubuntu 24.04), ca root (sudo). Idempotent.
-# Fisierele benign_gen.py (din elasticlab/extras/, NU fisierul subtire din radacina) si
+# Fisierele benign_gen.py (din elasticlab/extras/) si
 # benign-gen.service sunt copiate inainte in /tmp/soc-benign/.
 set -euo pipefail
 SRC=/tmp/soc-benign

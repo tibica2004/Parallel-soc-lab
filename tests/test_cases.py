@@ -4,14 +4,14 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
-import cases as C
+from elasticlab.store import cases as C
 from elasticsearch import NotFoundError
 
 
 def _nf() -> NotFoundError:
     # "lipsa" = NotFoundError; orice alta eroare de citire urca (nu se scrie un caz nou peste cel vechi)
     return NotFoundError("nf", type("M", (), {"status": 404, "headers": {}})(), {"found": False})
-from schemas import ActionType, EntityType, EscalationReason, Verdict
+from elasticlab.contracts.schemas import ActionType, EntityType, EscalationReason, Verdict
 
 T0 = datetime(2026, 11, 2, 16, 0, tzinfo=timezone.utc)
 CID = "11111111-1111-1111-1111-111111111111"
@@ -32,7 +32,7 @@ def test_deschidere_si_verdict_tier1():
 
 
 def test_tier2_investigheaza_apoi_escaladeaza_cu_playbook():
-    from schemas import ActionPlan, PlanStep, Reversibility
+    from elasticlab.contracts.schemas import ActionPlan, PlanStep, Reversibility
     plan = ActionPlan(action=ActionType.QUARANTINE_FILE, host="web-prod", target="/var/www/html/x.php",
                       reversibility=Reversibility.CHEAP,
                       steps=[PlanStep(kind="ssh_argv", argv=["mv", "/var/www/html/x.php", "/var/lib/soc-quarantine/"])])

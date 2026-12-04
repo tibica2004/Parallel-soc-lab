@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-import harness
-from labeling import LabelInput, build_label_update, outcome
-from schemas import ActionType, Classification, Verdict
+from elasticlab.eval import harness
+from elasticlab.eval.labeling import LabelInput, build_label_update, outcome
+from elasticlab.contracts.schemas import ActionType, Classification, Verdict
 
 ROOT = Path(__file__).resolve().parent.parent
 

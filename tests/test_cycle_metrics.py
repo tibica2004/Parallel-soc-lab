@@ -4,9 +4,9 @@ from __future__ import annotations
 import socket
 from datetime import datetime, timedelta, timezone
 
-import cycle_metrics as cm
-import sdnotify
-import tracing
+from elasticlab.ops import cycle_metrics as cm
+from elasticlab.core import sdnotify
+from elasticlab.core import tracing
 
 T0 = datetime(2026, 11, 2, 10, 0, tzinfo=timezone.utc)
 
@@ -79,7 +79,7 @@ def test_watchdog_socket_mort_nu_arunca(monkeypatch, tmp_path):
 
 
 # --- sonda LLM (pasul 7.4) ---------------------------------------------------------
-import llm_probe as lp
+from elasticlab.ops import llm_probe as lp
 
 
 def test_baza_nativa_ollama():

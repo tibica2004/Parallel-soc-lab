@@ -4,8 +4,8 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import coverage as cv
-import hunt as H
+from elasticlab.eval import coverage as cv
+from elasticlab.tier3 import hunt as H
 
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("art_runner", ROOT / "deploy/web-prod/art_runner.py")
@@ -79,7 +79,7 @@ def test_clasificare_layer_rezumat_si_goluri():
 
 
 def test_tier3_prioritizeaza_golurile_cu_sablon(tmp_path):
-    import tier3
+    from elasticlab.tier3 import tier3
     p = tmp_path / "gap.json"
     p.write_text(json.dumps([{"technique_id": "T1053.003"}, {"technique_id": "T9999"}]))
     assert tier3.gap_techniques(p) == ("T1053.003",)

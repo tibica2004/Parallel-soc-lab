@@ -5,15 +5,15 @@ import types
 
 import pytest
 
-import degraded
-import fast_path
-import honeytokens as H
-import hunt_path
-import orchestrator
-from escalation import should_escalate
-from schemas import ActionType as A, Case, EscalationReason as R, Verdict
+from elasticlab.core import degraded
+from elasticlab.tier1 import fast_path
+from elasticlab.core import honeytokens as H
+from elasticlab.tier2 import hunt_path
+from elasticlab.apps import orchestrator
+from elasticlab.core.escalation import should_escalate
+from elasticlab.contracts.schemas import ActionType as A, Case, EscalationReason as R, Verdict
 from tests.test_tier1_tier2 import CID, FakeHunt, _alert, rec  # noqa: F401  (fixture)
-from modswap import swap_module  # faza 24: fals pe numele vechi si nou
+from modswap import swap_module  # faza 24: fals pe modulul din pachet
 
 
 def V(cls="benign", conf=99):
@@ -126,7 +126,7 @@ def test_model_cazut_pastreaza_motivul(rec):
 
 
 def test_benign_de_la_model_tot_escaladeaza(monkeypatch, rec):
-    swap_module(monkeypatch, "fast_path", types.SimpleNamespace(
+    swap_module(monkeypatch, "elasticlab.tier1.fast_path", types.SimpleNamespace(
         build_fast_path=lambda: types.SimpleNamespace(invoke=lambda inp, config=None: {
             "verdict": V("benign", 99), "narrative": "", "context": {"pair_in_baseline": True}}),
         lookup_asset=lambda h: {}))

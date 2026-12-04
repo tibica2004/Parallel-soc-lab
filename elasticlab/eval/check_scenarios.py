@@ -13,8 +13,8 @@ Nu ruleaza nimic pe web-prod si nu cheama modelul. Verifica:
 
 Erorile opresc (cod 1); avertismentele doar se afiseaza.
 
-    python3 check_scenarios.py                       # scenarios_ablation.yml
-    python3 check_scenarios.py alt.yml --es          # si regulile reale din ES
+    python3 -m elasticlab.eval.check_scenarios              # scenarios_ablation.yml
+    python3 -m elasticlab.eval.check_scenarios alt.yml --es # si regulile reale din ES
 """
 
 from __future__ import annotations

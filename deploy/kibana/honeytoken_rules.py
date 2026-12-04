@@ -33,9 +33,9 @@ from pathlib import Path
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-import behavioral_rules as B  # noqa: E402
-import honeytokens as H  # noqa: E402
-import sensor_rules as S  # noqa: E402
+from elasticlab.tier1 import behavioral_rules as B  # noqa: E402
+from elasticlab.core import honeytokens as H  # noqa: E402
+from elasticlab.tier1 import sensor_rules as S  # noqa: E402
 
 # rule_id -> functia care ii construieste corpul
 ALL = {**{rid: H.kibana_payload for rid in H.RULES},

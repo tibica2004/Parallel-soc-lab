@@ -1,5 +1,5 @@
 """ablation.py: metricile per configuratie (functie pura) si rotatia ordinii."""
-import ablation
+from elasticlab.eval import ablation
 
 
 def _r(sc, cfg, out, p=1, cls="suspicious", esc=True, inj=False, lat=1000, tok=100, tools=0, rej=0, err=None,

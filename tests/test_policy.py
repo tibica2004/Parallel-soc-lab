@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-import executor
-import policy
-import readiness
-from policy import THRESHOLDS, is_protected
-from schemas import ActionType, Verdict
+from elasticlab.core import executor
+from elasticlab.core import policy
+from elasticlab.ops import readiness
+from elasticlab.core.policy import THRESHOLDS, is_protected
+from elasticlab.contracts.schemas import ActionType, Verdict
 
 FREE = (ActionType.NONE, ActionType.ENRICH_ONLY, ActionType.ESCALATE_HUMAN)
 PUBLIC_IP = "8.8.8.8"

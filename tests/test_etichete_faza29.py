@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-import label_ui
+from elasticlab.apps import label_ui
 from elasticlab.contracts.learning import (DECIDED_STORED, ActiveStats, CascadeMode, CascadeStep,
                                            Consensus, ControllerInput, Decision, ExternalSourceConfig,
                                            LabeledBucket, ModelDecision, ModelRecord, ModelState,

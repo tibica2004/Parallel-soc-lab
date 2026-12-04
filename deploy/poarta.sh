@@ -31,7 +31,7 @@ mkdir -p results
 COMMIT=$(git rev-parse --short HEAD)
 
 if [ "${1:-}" = "--verifica" ]; then
-    "$PY" -c "import harness, hunt_path, fast_path, prompt_injection, prompts; print(\"importuri ok; prompt_set\", prompts.prompt_set(prompts.current()))"
+    "$PY" -c "from elasticlab.eval import harness, prompt_injection; from elasticlab.tier1 import fast_path; from elasticlab.tier2 import hunt_path; from elasticlab.core import prompts; print(\"importuri ok; prompt_set\", prompts.prompt_set(prompts.current()))"
     for s in scenarios_fast.yml scenarios.yml scenarios_validation.yml scenarios_injection.yml; do
         if [ -r "$s" ]; then echo "ok $s"; else echo "LIPSESTE $s"; exit 2; fi
     done

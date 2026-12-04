@@ -59,7 +59,7 @@ Ce lipseste: hash-ul fiecarei modificari si un al treilea senzor pe fisiere.
 ## Verificare
 
     cd ~/lab && source env.sh
-    python3 -c "from elastic_tools import ES; print(ES.count(index='logs-auditd_manager.auditd-*')['count'])"
+    python3 -c "from elasticlab.tier2.elastic_tools import ES; print(ES.count(index='logs-auditd_manager.auditd-*')['count'])"
 
 Regula honeytoken pentru citire (`soc-honeytoken-read`) se creeaza DUPA ce vin
 date, cu `deploy/kibana/honeytoken_rules.py aplica` (creeaza doar ce lipseste).

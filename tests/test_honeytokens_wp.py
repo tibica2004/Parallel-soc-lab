@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-import honeytokens as H
-import hunt_path
-import orchestrator
-from schemas import ActionType as A, Case, EscalationReason as R, Verdict
+from elasticlab.core import honeytokens as H
+from elasticlab.tier2 import hunt_path
+from elasticlab.apps import orchestrator
+from elasticlab.contracts.schemas import ActionType as A, Case, EscalationReason as R, Verdict
 from tests.test_tier1_tier2 import CID, FakeHunt, _alert, rec  # noqa: F401  (fixture)
-from modswap import swap_module  # faza 24: fals pe numele vechi si nou
+from modswap import swap_module  # faza 24: fals pe modulul din pachet
 
 ROOT = Path(__file__).resolve().parents[1]
 WP_RULES = ("soc-honey-wpconfig-read", "soc-honey-mysql-user", "soc-honey-wp-login",
@@ -123,7 +123,7 @@ def test_ip_urile_din_env(monkeypatch):
 
 
 def _benign_model(monkeypatch):
-    swap_module(monkeypatch, "fast_path", types.SimpleNamespace(
+    swap_module(monkeypatch, "elasticlab.tier1.fast_path", types.SimpleNamespace(
         build_fast_path=lambda: types.SimpleNamespace(invoke=lambda inp, config=None: {
             "verdict": V("benign", 99), "narrative": "", "context": {"pair_in_baseline": True}}),
         lookup_asset=lambda h: {}))
@@ -166,7 +166,7 @@ def test_tier2_nu_inchide_config_error(monkeypatch):
 
 
 def test_config_error_nu_pagineaza_ca_intruziune():
-    import notify
+    from elasticlab.ops import notify
     assert R.HONEYTOKEN_CONFIG_ERROR.value not in notify._CRITICAL_REASON_VALUES
 
 

@@ -3,11 +3,11 @@ import types
 
 import pytest
 
-import orchestrator
-from schemas import Verdict
-import state
-from orchestrator import BoundedSeen
-from modswap import swap_module  # faza 24: fals pe numele vechi si nou
+from elasticlab.apps import orchestrator
+from elasticlab.contracts.schemas import Verdict
+from elasticlab.store import state
+from elasticlab.apps.orchestrator import BoundedSeen
+from modswap import swap_module  # faza 24: fals pe modulul din pachet
 
 
 class Clock:
@@ -101,7 +101,7 @@ def test_alerta_esuata_e_escaladata_si_marcata(monkeypatch):
         if inp["alert"]["process"]["entity_id"] == "E1":
             raise RuntimeError("model cazut")
         return {"verdict": _verdict(), "narrative": ""}
-    swap_module(monkeypatch, "fast_path",
+    swap_module(monkeypatch, "elasticlab.tier1.fast_path",
                         types.SimpleNamespace(build_fast_path=lambda: types.SimpleNamespace(invoke=invoke)))
     monkeypatch.setattr(orchestrator, "decide", lambda v: None)
     monkeypatch.setattr(orchestrator, "show", lambda *a, **k: None)
@@ -113,7 +113,7 @@ def test_alerta_esuata_e_escaladata_si_marcata(monkeypatch):
 
 
 def test_finding_esuat_nu_e_marcat(monkeypatch):
-    from schemas import EntityType, RarityFinding
+    from elasticlab.contracts.schemas import EntityType, RarityFinding
     f_ok = RarityFinding(kind="new_parent_child", entity_type=EntityType.HOST, entity_id="web-prod",
                          detail={"parent": "bash", "child": "ps"}, rarity_score=0.5)
     f_bad = RarityFinding(kind="new_parent_child", entity_type=EntityType.HOST, entity_id="web-prod",
@@ -123,7 +123,7 @@ def test_finding_esuat_nu_e_marcat(monkeypatch):
         if inp["finding"] is f_bad:
             raise TimeoutError("timeout")
         return {"verdict": _verdict(), "narrative": ""}
-    swap_module(monkeypatch, "hunt_path",
+    swap_module(monkeypatch, "elasticlab.tier2.hunt_path",
                         types.SimpleNamespace(build_hunt_path=lambda: types.SimpleNamespace(invoke=invoke)))
     monkeypatch.setattr(orchestrator, "decide", lambda v: None)
     monkeypatch.setattr(orchestrator, "show", lambda *a, **k: None)
@@ -135,7 +135,7 @@ def test_finding_esuat_nu_e_marcat(monkeypatch):
 
 
 # --- pasul 10.2: alertele lotului grupate in cazuri --------------------------------------
-import orchestrator as _o
+from elasticlab.apps import orchestrator as _o
 
 
 def _web(ip, rule="Suricata: tentativa de atac web (IDS)", ts="2026-11-02T10:00:00Z"):

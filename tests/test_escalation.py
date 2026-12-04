@@ -4,13 +4,13 @@ import importlib
 
 def test_low_conf_implicit_90(monkeypatch):
     monkeypatch.delenv("ESC_LOW_CONF", raising=False)
-    import escalation
+    from elasticlab.core import escalation
     importlib.reload(escalation)
     assert escalation.LOW_CONF == 90
 
 
 # --- podeaua 4: serverul web a pornit un proces (pasul 6.1) ------------------------------
-from escalation import web_exec_floor
+from elasticlab.core.escalation import web_exec_floor
 
 
 def test_podea_web_exec():
