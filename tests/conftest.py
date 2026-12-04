@@ -217,6 +217,7 @@ def _llm_fiabil_stare_curata(monkeypatch, tmp_path):
     from elasticlab.core import llm as _llm
     from elasticlab.store import state as _state
     monkeypatch.setenv("LLM_PROBE_STATE", str(tmp_path / "llm_probe-inexistent.json"))
+    monkeypatch.setenv("LLM_GPU_LOCK", str(tmp_path / "llm-gpu.lock"))   # faza 30: nu data/ din depozit
     _llm.reset_state()
     _state.reset_versions()
     yield
