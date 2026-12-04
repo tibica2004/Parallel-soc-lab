@@ -38,6 +38,7 @@ class FakeStack:
         self.keys: dict[str, dict] = {}          # id -> {name, encoded, role_descriptors, valid}
         self.requests: list[tuple[str, str]] = []
         self.tag_calls = 0
+        self.status_bodies: list[dict] = []      # faza 29 (autoinchidere): proba cheii de inchidere
         self.lock = threading.Lock()
 
     def add_key(self, name: str, role_descriptors: dict) -> dict:
@@ -116,6 +117,9 @@ def _handler(stack: FakeStack) -> type[BaseHTTPRequestHandler]:
                 # ---- Kibana ----
                 if path == "api/features":
                     return self._send(200, [{"id": "siem"}, {"id": "siemV3"}, {"id": "securitySolutionAlertsV2"}])
+                if path == "api/detection_engine/signals/status":      # faza 29 (autoinchidere)
+                    stack.status_bodies.append(body)
+                    return self._send(200, {"updated": 0, "total": 0, "failures": []})
                 if path == "api/detection_engine/signals/tags":
                     stack.tag_calls += 1
                     return self._send(200, {"updated": 0})
@@ -469,3 +473,33 @@ def test_verificarea_de_sintaxa_nu_scrie_nimic_si_prinde_editarea_gresita(tmp_pa
     assert not list(app.rglob("__pycache__"))
     r = subprocess.run([sys.executable, "-B", str(check), str(tmp_path)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 1 and "nu e radacina aplicatiei" in r.stderr           # director gresit: nu trece tacut
+
+
+def test_admin_cheia_de_inchidere_faza29(lab):
+    """faza 29 (autoinchidere): cheia proprie, doar indicii de alerte + functia Alerts, probata cu o
+    inchidere restransa la un id inexistent; idempotenta; rollback --chei o invalideaza."""
+    r = lab.run("admin")
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = _env(lab.env_file)
+    key = next(k for k in lab.stack.keys.values() if k["name"] == "soc-alert-close")
+    assert env["KIBANA_ALERT_CLOSE_API_KEY"] == key["encoded"]
+    role = key["role_descriptors"]["close"]
+    assert "cluster" not in role or role["cluster"] == []
+    assert [g["names"] for g in role["indices"]] == [[".alerts-security.alerts-default",
+                                                      ".internal.alerts-security.alerts-default-*"]]
+    assert set(role["indices"][0]["privileges"]) == {"read", "write", "view_index_metadata", "maintenance"}
+    # doar functia Alerts (cea mai noua), fara Security / Rules / Exceptions
+    assert role["applications"][0]["privileges"] == ["feature_securitySolutionAlertsV2.all"]
+    assert role["applications"][0]["resources"] == ["space:default"]
+    assert len(lab.stack.status_bodies) == 1
+    probe = lab.stack.status_bodies[0]
+    assert probe["status"] == "closed"
+    assert probe["query"]["bool"]["filter"][0] == {"ids": {"values": ["soc-proba-inexistent"]}}
+    assert key["encoded"] not in r.stdout + r.stderr
+    assert "AUTONOMY_AUTO_CLOSE" not in env                  # admin nu porneste nimic
+    r2 = lab.run("admin")
+    assert r2.returncode == 0 and len(lab.stack.status_bodies) == 1
+    r3 = lab.run("rollback", "--chei")
+    assert r3.returncode == 0, r3.stdout + r3.stderr
+    assert key["valid"] is False and "KIBANA_ALERT_CLOSE_API_KEY" not in _env(lab.env_file)
+    assert (lab.root / "data" / "autonomy-auto-close.disabled").exists()

@@ -420,6 +420,19 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
         def on_attack_label(pipeline, doc, label):
             from elasticlab.tier3 import learning
             return learning.on_human_label(pipeline, doc, label)
+    # faza 29 (autoinchidere): eticheta umana de atac pe un grup (vot sau decizie asteptata) ->
+    # pe langa retrogradare, redeschide alertele inchise automat ale grupului (rollback, in soc-audit).
+    _attack_label_only = on_attack_label
+
+    def on_attack_label(pipeline, doc, label, _first=_attack_label_only):
+        try:
+            return _first(pipeline, doc, label)
+        finally:
+            from elasticlab.ops import kibana_close
+            votes = [v for v in (doc.get("votes") or []) if isinstance(v, dict)]
+            who = (doc.get("override") or {}).get("user") or (votes[-1].get("user") if votes else None)
+            kibana_close.reopen_after_human_label(es, label=label, actor=str(who or "system"),
+                                                  bucket_id=doc.get("bucket_id"))
     if train is None:
         def train(pipeline):
             from elasticlab.tier3 import learning
@@ -736,6 +749,11 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
                                    primary_term=doc["_primary_term"])
         except ConflictError:
             return RedirectResponse(f"/v/{lab.doc_id}?error=conflict" + suffix.replace("?", "&"), status_code=303)
+        # faza 29 (autoinchidere): atac pe un verdict ale carui alerte au fost inchise automat -> rollback
+        from elasticlab.ops import kibana_close
+        kibana_close.reopen_after_human_label(es, label=str(lab.ground_truth.value if hasattr(
+            lab.ground_truth, "value") else lab.ground_truth), actor=_user(request),
+            chain_id=doc["_source"].get("chain_id"))
         # Urmatorul neetichetat din aceeasi sursa, ca omul sa lucreze in sir. Cel abia etichetat e
         # exclus explicit: cautarea e aproape-in-timp-real si l-ar fi putut intoarce tot pe el.
         try:
@@ -961,6 +979,13 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
         except Exception:  # noqa: BLE001 — fara drept sau fara index: pagina merge fara aceste cifre
             return None
 
+    def _saved_cases(pid: str, cascade_closed: int) -> int:
+        # faza 29 (autoinchidere): cazurile care n-au mai ajuns la om (core/autonomy.time_saved_cases)
+        from elasticlab.core import autonomy as AU
+        from elasticlab.ops import kibana_close
+        c = kibana_close.autoclose_counts(es, pid)
+        return AU.time_saved_cases(cascade_closed, c["tier1_closed"], c["reopened"])
+
     def _compute_overview(p) -> dict:
         manifest = _manifest()
         error, truncated, total, limit = manifest.get("_error"), False, None, BK.LIST_FETCH
@@ -997,7 +1022,8 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
                 "accuracy": acc, "steps": m.get("steps") if isinstance(m.get("steps"), dict) else {},
                 "blockers": m.get("blockers") if isinstance(m.get("blockers"), list) else None,
                 "retrain_blockers": FS.retrain_blockers(docs, kb),
-                "time_saved": FS.time_saved_minutes(cov["cascade_closed"], minutes_per_case),
+                # faza 29 (autoinchidere): + inchiderile automate reale pe calea Tier 1 - cele redeschise
+                "time_saved": FS.time_saved_minutes(_saved_cases(p.id, cov["cascade_closed"]), minutes_per_case),
                 "minutes_per_case": minutes_per_case, "models": models, "current": rec,
                 "active": active, "shadow": shadow, "kb_size": len(kb),
                 "mode": modes[0] if modes else None,

@@ -314,7 +314,9 @@ def collect(es, now: datetime, days: float) -> list[dict]:
     audits = _fetch(es, AUDIT_IDX, since, ["@timestamp", "escalate", "escalation_reasons", "failure",
                                            "tier2", "started_at", "finished_at", "verdict.source_path",
                                            "verdict.classification", "verdict.corroboration_status",
-                                           "verdict.model_id"])
+                                           "verdict.model_id", "record_type"])
+    # faza 29 (autoinchidere): inregistrarile actiunilor autonome din soc-audit nu sunt cazuri
+    audits = [a for a in audits if not a.get("record_type")]
     traces = _fetch(es, TRACES_IDX, since, ["@timestamp", "source_path", "totals", "classification",
                                             "support_claimed", "support_verified"])
     verdicts = _fetch(es, VERDICTS_IDX, since, ["@timestamp", "source_path", "label_source", "label_outcome",
