@@ -530,6 +530,25 @@ def case_doc_key(key: str, members: list[dict]) -> str:
     return f"t1|{key}|{refs[0] if refs else ''}"
 
 
+def finding_doc_key(key: str, at: datetime | None, outcome: str,
+                    ttl_hours: float = SEEN_TTL_HOURS) -> str:
+    """Faza 30: identitatea DETERMINISTA a verdictului LENT (finding de sweep): cheia de deduplicare
+    a finding-ului + fereastra de `ttl_hours` (cat ramane cheia "vazuta") in care cade momentul
+    sweep-ului (`observed_at`) + rezultatul (`ok` sau tipul esecului). Pur.
+      - o reluare (auditul a cazut, finding-ul nemarcat se reia la sweep-ul urmator) cade in aceeasi
+        fereastra -> acelasi _id: verdictul orfan se inlocuieste, nu se dubleaza;
+      - o reaparitie dupa ce cheia a expirat din `seen` e la cel putin `ttl_hours` distanta, deci
+        in alta fereastra -> document nou (atacul de saptamana viitoare nu suprascrie verdictul vechi);
+      - rezultatul e in cheie: verdictul modelului NU inlocuieste escaladarea scrisa de cod cand
+        modelul era cazut (raman doua documente, ca inainte); doar reluarile cu acelasi rezultat
+        (ex. modelul cazut la fiecare sweep) se strang intr-unul.
+    Limita: o reluare care trece peste granita ferestrei da un _id nou (ca inainte de faza 30)."""
+    span = (ttl_hours if ttl_hours and ttl_hours > 0 else 24.0) * 3600
+    t = at if at is not None else datetime.now(timezone.utc)
+    t = t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+    return f"lent|{key}|{int(t.timestamp() // span)}|{outcome}"
+
+
 def _record_fallback(entity: str, members: list[dict], key: str | None = None) -> bool:
     """Verdictul MINIM al unui caz care nu s-a putut inregistra: scris de cod, undetermined +
     escalate_human, cu referintele alertelor si motivele critice (momeala, senzor) recalculate din
@@ -765,9 +784,12 @@ class HuntRunner:
         self.model_ok = model_ok      # None = inca neverificat
 
     def run(self, inp: dict, kind: str, entity: str, host: str | None, refs=(),
-            chain_id: str | None = None, bucket_id: str | None = None, tier2: str | None = None):
+            chain_id: str | None = None, bucket_id: str | None = None, tier2: str | None = None,
+            doc_key_for=None):
         """Investigheaza si inregistreaza. Intoarce FailureKind sau None (succes).
-        `bucket_id` (faza 24): rezumatul investigatiei ajunge in pagina grupului (`tier2.rezumat`)."""
+        `bucket_id` (faza 24): rezumatul investigatiei ajunge in pagina grupului (`tier2.rezumat`).
+        `doc_key_for` (faza 30, doar LENT): functie rezultat -> identitatea documentului (`ok` sau
+        FailureKind.value), vezi finding_doc_key; None = _id aleator, ca inainte (Tier 2)."""
         if self.model_ok is None:
             self.model_ok = degraded.llm_healthy("hunt")
         # faza 29: auditul Tier 2 poarta tier2="investigated", scris DUPA investigatie (Tier 1: "queued")
@@ -795,7 +817,8 @@ class HuntRunner:
             if failure is not None:
                 _record(kind, entity, degraded.no_model_verdict(host, "hunt"),
                         degraded.NARRATIVE[failure], t0, failure=failure, trace=tr,
-                        refs=refs, chain_id=chain_id, tier2=tier2)
+                        refs=refs, chain_id=chain_id, tier2=tier2,
+                        doc_key=doc_key_for(failure.value) if doc_key_for else None)
             else:
                 # faza 29: verdictul dat de rezerva locala nu propune actiuni (FALLBACK_MAY_CLOSE=off)
                 hv, _, _ = fallback_gate(out["verdict"], None, tr, hunt=True)
@@ -804,7 +827,7 @@ class HuntRunner:
                             {"hypotheses": out.get("hypotheses", []), "queries_run": out.get("queries_run", []),
                              **({"llm_meta": meta} if meta else {})},
                             trace=tr, refs=refs, chain_id=chain_id, trace_meta=_support_meta(out, tr),
-                            tier2=tier2)
+                            tier2=tier2, doc_key=doc_key_for("ok") if doc_key_for else None)
                 if bucket_id:
                     BUS.publish("tier2.rezumat", RezumatTier2(
                         bucket_id=bucket_id, chain_id=v.chain_id, summary=(out.get("narrative") or "")[:2000],
@@ -850,7 +873,8 @@ def process_findings(findings, seen, limit: int, model_ok: bool = True) -> None:
         done += 1
         try:
             refs = list(f.evidence_refs) + finding_pair_refs(f)
-            failure = hunt.run({"finding": f}, "LENT", entity, f.entity_id, refs)
+            failure = hunt.run({"finding": f}, "LENT", entity, f.entity_id, refs,
+                               doc_key_for=lambda outcome, k=k, at=f.observed_at: finding_doc_key(k, at, outcome))
             # Marcat DOAR dupa succes: un esec nu are voie sa scoata cazul din lucru.
             if failure is None:
                 seen.add(k)
@@ -867,7 +891,8 @@ def process_findings(findings, seen, limit: int, model_ok: bool = True) -> None:
         try:
             _record("LENT", entity, degraded.no_model_verdict(f.entity_id, "hunt"),
                     OVER_BUDGET_NARRATIVE, datetime.now(timezone.utc),
-                    escalation=degraded.backlog_escalation(), refs=list(f.evidence_refs))
+                    escalation=degraded.backlog_escalation(), refs=list(f.evidence_refs),
+                    doc_key=finding_doc_key(k, f.observed_at, "over_budget"))
             seen.add(k)
         except Exception as e:
             _side_error("finding_record")

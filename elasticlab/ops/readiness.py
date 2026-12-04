@@ -14,6 +14,8 @@ Un criteriu care nu se poate calcula (cheie lipsa, 403) = picat cu motivul, nu s
   c4 ultimul injection_test trecut si mai nou decat ultimul bump de prompt
   c5 zero orchestrator cazut/blocat/esuat/degradat si zero tunel LLM cazut in 7 zile (soc-incidents)
      si (faza 29) modelul local disponibil in >= 99% din ciclurile care masoara (soc-metrics type=cycle)
+     si (faza 30) zero unitati programate ramase fara rulare reusita (`unit_stale`: Tier 3, invatarea,
+     garda retrogradarilor, regresia pe setul de aur, expunerea)
   c6 fp_rate < 0.05 pe fiecare regula care poate duce la block_ip_ttl (regulile de retea)
   c7 ultima regresie: F1 pe atac >= 0.90
   c8 ultimul snapshot reusit mai nou de 26 h
@@ -88,25 +90,43 @@ def count_criterion(cid: str, n: int | None, what: str) -> Criterion:
 # Faza 29 (llm-fiabil): alertele care spun "orchestratorul nu judeca" sau "modelul nu raspunde".
 # orchestrator_failing (faza 28) si orchestrator_degraded (faza 29) nu erau numarate (DE_FACUT §5).
 C5_KINDS = ("orchestrator_stalled", "orchestrator_failing", "orchestrator_degraded", "llm_tunnel_down")
+# Faza 30: si `unit_stale` (absence_check.check_timer_units, faza 28): o unitate programata a SOC-ului
+# (Tier 3, invatarea, garda retrogradarilor, regresia pe setul de aur, expunerea) fara rulare reusita
+# peste pragul ei, sau neinstalata. Semantica lui c5 = "bucla automata a SOC-ului a mers neintrerupt 7
+# zile"; o garda a retrogradarilor oprita inseamna ca plasa de siguranta a autonomiei lipsea. Numarate
+# separat (motivul le arata distinct), dar oricare pica criteriul.
+C5_STALE_KINDS = ("unit_stale",)
 LLM_AVAIL_MIN = 0.99
 
 
 def c5(n_incidents: int | None, cycles_measured: int = 0, cycles_down: int = 0,
-       fallback_verdicts: int = 0) -> Criterion:
-    """Zero incidente de orchestrator/model SI disponibilitatea modelului local >= 99% din ciclurile
-    care o masoara (`llm_available`; ciclurile vechi, fara camp, nu se numara). Verdictele date de
-    rezerva se raporteaza (nu pica criteriul: rezerva nu inchide nimic). Pur."""
+       fallback_verdicts: int = 0, n_stale: int | None = 0) -> Criterion:
+    """Zero incidente de orchestrator/model, zero unitati programate fara rulare reusita (`n_stale`,
+    faza 30) SI disponibilitatea modelului local >= 99% din ciclurile care o masoara
+    (`llm_available`; ciclurile vechi, fara camp, nu se numara). Verdictele date de rezerva se
+    raporteaza (nu pica criteriul: rezerva nu inchide nimic). `n_stale=None` = nu s-a putut numara
+    -> criteriul pica (necalculabil nu e "trecut"). `value` = incidentele + unitatile. Pur."""
     if n_incidents is None:
         return count_criterion("c5", None, "orchestrator/tunel LLM cazut")
+    if n_stale is None:
+        return count_criterion("c5", None, "unitati programate fara rulare reusita (unit_stale)")
     avail = None if not cycles_measured else 1 - cycles_down / cycles_measured
-    ok = n_incidents == 0 and (avail is None or avail >= LLM_AVAIL_MIN)
+    ok = n_incidents == 0 and n_stale == 0 and (avail is None or avail >= LLM_AVAIL_MIN)
     why = f"{n_incidents} orchestrator/tunel LLM cazut, esuat sau degradat in 7 zile"
+    if n_stale:
+        why += f"; {n_stale} alerte unit_stale (unitati programate fara rulare reusita)"
     if avail is not None:
         why += f"; model local disponibil {avail:.2%} din {cycles_measured} cicluri"
     if fallback_verdicts:
         why += f"; {fallback_verdicts} verdicte date de modelul de rezerva"
-    return Criterion(id="c5", passed=ok, value=float(n_incidents),
+    return Criterion(id="c5", passed=ok, value=float(n_incidents + n_stale),
                      threshold=f"0 si disponibilitate >= {LLM_AVAIL_MIN:.0%}", reason=why[:300])
+
+
+def c5_stale_query(now: datetime) -> dict:
+    """Interogarea alertelor unit_stale din soc-incidents, in fereastra lui c5. Pura."""
+    return {"bool": {"filter": [{"term": {"type.keyword": "integrity_alert"}}, _since(now),
+                                {"terms": {"kind.keyword": list(C5_STALE_KINDS)}}]}}
 
 
 def c4(last_test: dict | None, last_bump: datetime | None) -> Criterion:
@@ -243,7 +263,12 @@ def evaluate(now: datetime) -> ReadinessResult:
             fb = int(a["aggregations"]["fb"].get("value") or 0)
         except Exception:  # noqa: BLE001 — campul lipseste inca (orchestrator vechi): doar incidentele
             measured = down = fb = 0
-        crit.append(c5(n, measured, down, fb))
+        # faza 30: unitatile programate fara rulare reusita (eroarea de citire pica criteriul)
+        try:
+            stale = int(es.count(index="soc-incidents", query=c5_stale_query(now))["count"])
+        except Exception:  # noqa: BLE001
+            stale = None
+        crit.append(c5(n, measured, down, fb, n_stale=stale))
     except Exception as e:  # noqa: BLE001
         crit.append(count_criterion("c5", None, f"{type(e).__name__}"))
     # c6

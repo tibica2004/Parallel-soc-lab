@@ -13,6 +13,9 @@ si Tier 2) si pe total:
     rata de atacuri ratate
   - coada omului (faza 23): timpul pana la prima privire a omului (labeled_at - @timestamp,
     mediana si p90, doar label_source=human) si cazurile escaladate pe zi
+  - faza 30: timpul pana la prima privire pe CAZ (soc-cases), pe severitate: p50/p95 si termenele
+    depasite, cu termenele cozii /cases (store/cases.sla_minutes, SOC_SLA_*_MIN); doar pe documentul
+    `tier=all` (cazurile nu au nivel)
   - drift fata de fereastra anterioara: rata de escaladare si distributia
     clasificarilor (distanta de variatie totala, 0..1)
 
@@ -34,6 +37,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from elasticlab.core import stats
+from elasticlab.store import cases as C
 
 AUDIT_IDX = "soc-audit"
 TRACES_IDX = "soc-traces"
@@ -221,22 +225,33 @@ def _label_metrics(docs: list[dict]) -> dict:
     }
 
 
+def human_first_label(d: dict) -> datetime | None:
+    """Momentul primei etichete UMANE pe un verdict (cel mai vechi labeled_at din label_history si
+    din document), sau None. Doar label_source=human. Pur."""
+    if d.get("label_source") != "human":
+        return None
+    seen = [_ts(h.get("labeled_at")) for h in (d.get("label_history") or [])
+            if isinstance(h, dict) and h.get("label_source") == "human"]
+    seen.append(_ts(d.get("labeled_at")))
+    seen = [_utc(t) for t in seen if t is not None]
+    return min(seen) if seen else None
+
+
+def _utc(t: datetime) -> datetime:
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
 def time_to_first_look_s(docs: list[dict]) -> list[float]:
     """Secunde de la verdict (@timestamp) pana la prima eticheta a omului. Doar label_source=human.
     Prima privire: daca exista label_history, cel mai vechi labeled_at de acolo (o reetichetare
     nu muta momentul primei priviri). Valorile negative sau lipsa sunt sarite. Pur."""
     out = []
     for d in docs:
-        if d.get("label_source") != "human":
-            continue
         t0 = _ts(d.get("@timestamp"))
-        seen = [_ts(h.get("labeled_at")) for h in (d.get("label_history") or [])
-                if isinstance(h, dict) and h.get("label_source") == "human"]
-        seen.append(_ts(d.get("labeled_at")))
-        seen = [t for t in seen if t is not None]
-        if t0 is None or not seen:
+        first = human_first_label(d)
+        if t0 is None or first is None:
             continue
-        dt = (min(seen) - t0).total_seconds()
+        dt = (first - _utc(t0)).total_seconds()
         if dt >= 0:
             out.append(dt)
     return out
@@ -245,6 +260,69 @@ def time_to_first_look_s(docs: list[dict]) -> list[float]:
 def _first_look_metrics(docs: list[dict]) -> dict:
     v = time_to_first_look_s(docs)
     return {"first_look_n": len(v), "first_look_s_p50": _pct(v, 0.5), "first_look_s_p90": _pct(v, 0.9)}
+
+
+HUMAN_STATES = (C.CaseState.escalated.value, C.CaseState.closed.value)
+
+
+def case_first_look(cases_docs: list[dict] | None, verdicts: list[dict], now: datetime,
+                    start: datetime, end: datetime, sla: dict[str, int] | None = None) -> dict:
+    """Faza 30: timpul pana la PRIMA PRIVIRE a omului pe un caz (soc-cases), pe severitate, pentru
+    cazurile deschise in [start, end). Pur.
+
+    Prima privire = cel mai vechi dintre: inchiderea de catre om (closed_by=human, closed_at) si
+    prima eticheta umana pe un verdict al cazului (verdicts-history, chain_id = case_id). Cazurile
+    nu au alt semn al omului (o deschidere a paginii /cases nu se inregistreaza).
+    Severitatea si termenul vin din aceeasi sursa ca coada /cases (store/cases.queue_priority:
+    severitate necunoscuta -> medium; termenul din sla_minutes / SOC_SLA_*_MIN).
+    Depasit = privit dupa termen (>=, ca in coada), SAU inca neprivit si mai vechi decat termenul.
+    Se numara doar cazurile care au ajuns la om: `escalated` (coada /cases) si `closed` (inchise de
+    om); cele `open` / `investigating` (ex. benign inchis la Tier 1) nu asteapta pe nimeni. Varsta se
+    masoara de la opened_at, ca in coada (un caz escaladat tarziu are termenul de la deschidere).
+    `cases_docs=None` = soc-cases indisponibil: doar case_first_look_available=False."""
+    if cases_docs is None:
+        return {"case_first_look_available": False}
+    sla = sla or C.sla_minutes()
+    first_label: dict[str, datetime] = {}
+    for v in verdicts:
+        cid, t = v.get("chain_id"), human_first_label(v)
+        if isinstance(cid, str) and t is not None and (cid not in first_label or t < first_label[cid]):
+            first_label[cid] = t
+    per = {sev: {"n": 0, "looked": [], "breached": 0, "pending": 0} for sev in C.SEVERITY_ORDER}
+    for d in cases_docs:
+        if not isinstance(d, dict) or d.get("state") not in HUMAN_STATES:
+            continue
+        opened = _ts(d.get("opened_at"))
+        if opened is None:
+            continue
+        opened = _utc(opened)
+        if not start <= opened < end:
+            continue
+        q = C.queue_priority(d, now, sla)
+        sev, limit_s = q["severity"], q["sla_min"] * 60
+        looks = [first_label.get(str(d.get("case_id") or ""))]
+        if d.get("closed_by") == "human":
+            looks.append(_ts(d.get("closed_at")))
+        looks = [_utc(t) for t in looks if t is not None and _utc(t) >= opened]
+        b = per[sev]
+        b["n"] += 1
+        if looks:
+            dt = (min(looks) - opened).total_seconds()
+            b["looked"].append(dt)
+            b["breached"] += int(dt >= limit_s)
+        else:
+            b["pending"] += 1
+            b["breached"] += int((now - opened).total_seconds() >= limit_s)
+    out: dict = {"case_first_look_available": True,
+                 "case_first_look_n": sum(b["n"] for b in per.values()),
+                 "case_first_look_looked": sum(len(b["looked"]) for b in per.values()),
+                 "case_first_look_breached": sum(b["breached"] for b in per.values())}
+    for sev, b in per.items():
+        p = f"case_first_look_{sev}"
+        out.update({f"{p}_n": b["n"], f"{p}_looked": len(b["looked"]), f"{p}_pending": b["pending"],
+                    f"{p}_breached": b["breached"], f"{p}_sla_min": int(sla.get(sev) or C.SLA_DEFAULT_MIN[sev]),
+                    f"{p}_s_p50": _pct(b["looked"], 0.5), f"{p}_s_p95": _pct(b["looked"], 0.95)})
+    return out
 
 
 def escalated_by_day(audits: list[dict]) -> dict[str, int]:
@@ -258,9 +336,11 @@ def escalated_by_day(audits: list[dict]) -> dict[str, int]:
 
 
 def compute(audits: list[dict], traces: list[dict], verdicts: list[dict],
-            now: datetime, days: float) -> list[dict]:
+            now: datetime, days: float, cases_docs: list[dict] | None = None) -> list[dict]:
     """Un document per nivel (fast, hunt) si unul total, pentru fereastra
-    [now - days, now). Drift-ul compara cu fereastra [now - 2*days, now - days)."""
+    [now - days, now). Drift-ul compara cu fereastra [now - 2*days, now - days).
+    `cases_docs` (faza 30): documentele soc-cases; prima privire pe caz merge pe documentul `all`
+    (None = nu s-au putut citi; [] = niciun caz)."""
     end, start, prev = now, now - timedelta(days=days), now - timedelta(days=2 * days)
     out = []
     for tier in TIERS + ("all",):
@@ -281,6 +361,8 @@ def compute(audits: list[dict], traces: list[dict], verdicts: list[dict],
                                         and old["escalation_rate"] is not None else None)
         doc["drift_classes_tvd"] = _tvd(Counter((d.get("verdict") or {}).get("classification") for d in cur_a),
                                         Counter((d.get("verdict") or {}).get("classification") for d in old_a))
+        if tier == "all":
+            doc.update(case_first_look(cases_docs, verdicts, now, start, end))
         out.append(doc)
     return out
 
@@ -310,7 +392,46 @@ def _fetch(es, index: str, since: datetime, fields: list[str]) -> list[dict]:
     return [h["_source"] for h in hits]
 
 
-def collect(es, now: datetime, days: float) -> list[dict]:
+CASES_FIELDS = ["case_id", "severity", "opened_at", "updated_at", "closed_at", "closed_by", "state"]
+
+
+_CASES_CLIENT = None
+
+
+def _cases_client():
+    """soc-cases se citeste cu cheia de citire larga (ES_READER_API_KEY are soc-cases din
+    `deploy/install.sh admin`); cheia de writer a metricilor nu il vede. Fara cheie: None.
+    Un singur client pe proces (orchestratorul cere instantaneul la cateva cicluri, luni la rand)."""
+    global _CASES_CLIENT
+    key = os.environ.get("ES_READER_API_KEY")
+    if not key:
+        return None
+    if _CASES_CLIENT is None:
+        from elasticsearch import Elasticsearch
+        _CASES_CLIENT = Elasticsearch(os.environ.get("ES_URL", "http://localhost:9200"), api_key=key,
+                                      request_timeout=60)
+    return _CASES_CLIENT
+
+
+def fetch_cases(es, since: datetime) -> list[dict] | None:
+    """Cazurile deschise de la `since` (soc-cases), sau None daca nu se pot citi (fara cheie,
+    403, index lipsa): metrica lipseste, nu devine "zero cazuri"."""
+    if es is None:
+        return None
+    try:
+        r = es.search(index=C.INDEX, size=MAX_DOCS, source=CASES_FIELDS, sort=[{"opened_at": "asc"}],
+                      query={"range": {"opened_at": {"gte": since.isoformat()}}})
+    except Exception as e:  # noqa: BLE001
+        print(f"[metrici] {C.INDEX} indisponibil: {type(e).__name__}", file=sys.stderr)
+        return None
+    hits = r["hits"]["hits"]
+    if len(hits) >= MAX_DOCS:
+        print(f"[metrici] {C.INDEX}: limita de {MAX_DOCS} documente atinsa, fereastra trunchiata",
+              file=sys.stderr)
+    return [h["_source"] for h in hits]
+
+
+def collect(es, now: datetime, days: float, cases_es=None) -> list[dict]:
     since = now - timedelta(days=2 * days)
     audits = _fetch(es, AUDIT_IDX, since, ["@timestamp", "escalate", "escalation_reasons", "failure",
                                            "tier2", "started_at", "finished_at", "verdict.source_path",
@@ -321,8 +442,13 @@ def collect(es, now: datetime, days: float) -> list[dict]:
     traces = _fetch(es, TRACES_IDX, since, ["@timestamp", "source_path", "totals", "classification",
                                             "support_claimed", "support_verified"])
     verdicts = _fetch(es, VERDICTS_IDX, since, ["@timestamp", "source_path", "label_source", "label_outcome",
-                                                 "labeled_at", "label_history", "confidence"])
-    return compute(audits, traces, verdicts, now, days)
+                                                 "labeled_at", "label_history", "confidence", "chain_id"])
+    try:
+        cases_es = cases_es if cases_es is not None else _cases_client()
+    except Exception:  # noqa: BLE001 — metrica cazurilor nu are voie sa opreasca instantaneul
+        cases_es = None
+    cases_docs = fetch_cases(cases_es, now - timedelta(days=days))
+    return compute(audits, traces, verdicts, now, days, cases_docs=cases_docs)
 
 
 def write_snapshot(es, docs: list[dict]) -> None:
@@ -330,9 +456,9 @@ def write_snapshot(es, docs: list[dict]) -> None:
         es.index(index=METRICS_IDX, document=d)
 
 
-def compute_and_write(es, now: datetime, days: float = 1) -> list[dict]:
+def compute_and_write(es, now: datetime, days: float = 1, cases_es=None) -> list[dict]:
     """Folosita de orchestrator: calculeaza fereastra si scrie instantaneul."""
-    docs = collect(es, now, days)
+    docs = collect(es, now, days, cases_es=cases_es)
     write_snapshot(es, docs)
     return docs
 
@@ -365,7 +491,8 @@ def main() -> int:
             "success_per_case_benign", "success_per_case_flagged", "tool_empty_rate",
             "support_claimed_cases", "support_unbacked_cases", "support_unbacked_rate",
             "tool_args_out_of_case", "tool_result_chars_max", "output_checked", "output_invalid",
-            "escalated_per_day", "first_look_n", "first_look_s_p50", "first_look_s_p90"]
+            "escalated_per_day", "first_look_n", "first_look_s_p50", "first_look_s_p90",
+            "case_first_look_n", "case_first_look_looked", "case_first_look_breached"]
     print(f"Metrici pe ultimele {args.zile:g} zile\n")
     print(f"{'':24s}" + "".join(f"{d['tier']:>12s}" for d in docs))
     for k in keys:
@@ -380,6 +507,16 @@ def main() -> int:
                 obs = "—" if g("observed") is None else f"{g('observed'):.1%}"
                 print(f"  {b.replace('_', '-'):>7s}  n={g('n'):<4d} incredere medie {g('conf_mean'):>5}  "
                       f"observat {obs:>6s}  [{g('ci95_low')}, {g('ci95_high')}]")
+    tot = next((d for d in docs if d.get("tier") == "all"), {})
+    if tot.get("case_first_look_available"):
+        print("\nPrima privire pe caz (soc-cases; termenul cozii /cases):")
+        for sev in reversed(C.SEVERITY_ORDER):
+            g = lambda k: tot.get(f"case_first_look_{sev}_{k}")  # noqa: E731
+            if g("n"):
+                print(f"  {sev:>8s}  n={g('n'):<4d} privite {g('looked'):<4d} p50 {_fmt('', g('s_p50'))} s  "
+                      f"p95 {_fmt('', g('s_p95'))} s  depasite {g('breached')} (termen {g('sla_min')} min)")
+    else:
+        print("\nPrima privire pe caz: soc-cases indisponibil (ES_READER_API_KEY)")
     now = datetime.now(timezone.utc)
     per_day = escalated_by_day(_fetch(es, AUDIT_IDX, now - timedelta(days=args.zile), ["@timestamp", "escalate"]))
     print("\nEscaladate pe zi (UTC): " + (", ".join(f"{d} {n}" for d, n in per_day.items()) or "—"))
