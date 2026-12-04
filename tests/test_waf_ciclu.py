@@ -334,3 +334,16 @@ def test_citirea_pentru_livrare_si_previzualizarea_pachetului():
     text, sha, n = WAF.bundle_preview(WR.list_rules(es), "web-prod")
     assert n == 2 and text.index("id:9290001") < text.index("id:9290003") and "id:9290002" not in text
     assert text == en["rule_text"] + sh["rule_text"] and len(sha) == 64
+
+
+def test_ip_trecut_in_never_block_dupa_propunere_nu_se_activeaza(monkeypatch):
+    p = doc_in(template=T.BLOCK_SRC_IP, at=NOW - timedelta(hours=1))
+    sh = doc_in("shadow", template=T.BLOCK_SRC_IP, at=NOW - timedelta(hours=1))
+    monkeypatch.setenv("NEVER_BLOCK_IPS", ATK)
+    assert WAF.decide(p, ctx(shadow=("on", True))).to is S.REJECTED
+    assert WAF.decide(sh, ctx()).to is S.ROLLED_BACK
+    with pytest.raises(ValueError):
+        WAF.apply_step(p, WAF.Step(S.SHADOW, "ana", "x"), NOW, CFG)
+    es = store_with(p)
+    assert WAF.human_action(es, p["proposal_id"], "approve", "ana", NOW, CFG)[0] == "protejat"
+    assert es.docs("soc-waf-rules")[p["proposal_id"]]["state"] == "proposed"

@@ -671,6 +671,10 @@ def decide(doc: dict, ctx: Ctx) -> Step | None:
     created = _ts(doc.get("created_at")) or now
     if st is WafState.PROPOSED and created + timedelta(hours=ctx.cfg.proposal_ttl_h) <= now:
         return Step(WafState.EXPIRED, AUTO, f"propunere neaprobata in {ctx.cfg.proposal_ttl_h} h")
+    ip = (doc.get("params") or {}).get("src_ip")
+    if ip and policy.is_protected(ip):          # NEVER_BLOCK_IPS schimbat dupa propunere
+        to = WafState.ROLLED_BACK if st in ACTIVE_STATES else WafState.REJECTED
+        return Step(to, AUTO, "IP-ul e acum protejat (never_block)")
     if doc.get("proposal_id") in ctx.dropped:
         to = WafState.ROLLED_BACK if st in ACTIVE_STATES else WafState.REJECTED
         return Step(to, AUTO, "dovezile au fost etichetate Drop/benign de om")
@@ -705,6 +709,9 @@ def apply_step(doc: dict, step: Step, now: datetime, cfg: WafConfig) -> dict:
     """Documentul dupa tranzitie (validat prin WafRule si re-randat). Pur."""
     rule = WR.to_rule(doc)
     frm = rule.state
+    if (step.to in ACTIVE_STATES or step.to is WafState.APPROVED) and rule.params.src_ip \
+            and policy.is_protected(rule.params.src_ip):
+        raise ValueError("IP protejat (never_block): regula nu se activeaza")
     upd: dict = {"state": step.to}
     meta = dict(doc.get("meta") or {})
     if step.to is WafState.APPROVED:
@@ -912,7 +919,8 @@ def fetch_drop_labels(es, rules: list[dict]) -> tuple[dict[str, str], dict[str, 
 
 def transition(es, proposal_id: str, step: Step, now: datetime, cfg: WafConfig,
                expect: set[WafState] | None = None) -> tuple[str, dict | None]:
-    """O tranzitie scrisa conditionat + auditul ei. ("ok"|"missing"|"state"|"conflict", doc nou)."""
+    """O tranzitie scrisa conditionat + auditul ei.
+    ("ok"|"missing"|"state"|"conflict"|"protejat", doc nou)."""
     from elasticsearch import ConflictError
     got = WR.load(es, proposal_id)
     if got is None:
@@ -920,7 +928,10 @@ def transition(es, proposal_id: str, step: Step, now: datetime, cfg: WafConfig,
     doc, seq, pt = got
     if expect is not None and doc.get("state") not in {s.value for s in expect}:
         return "state", doc
-    new = apply_step(doc, step, now, cfg)
+    try:
+        new = apply_step(doc, step, now, cfg)
+    except ValueError:
+        return "protejat", doc               # IP intrat in never_block dupa propunere: nimic scris
     try:
         W.update_waf_rule(es, proposal_id, new, seq_no=seq, primary_term=pt, refresh="wait_for")
     except ConflictError:

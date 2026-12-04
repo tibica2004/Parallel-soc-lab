@@ -37,7 +37,8 @@ CONFIRM = ("promote", "rollback")
 MSGS = {"ok": "Facut.", "state": "Regula nu mai e in starea care permite actiunea (pagina era veche).",
         "conflict": "Regula s-a schimbat intre timp: reincarca si incearca din nou.",
         "neconfirmat": "NU s-a facut nimic: bifeaza confirmarea.", "esuat": "Scrierea a esuat (vezi jurnalul).",
-        "missing": "Regula nu exista."}
+        "missing": "Regula nu exista.",
+        "protejat": "NU s-a facut nimic: IP-ul regulii e acum protejat (never_block / intern)."}
 
 
 def register(app: FastAPI, *, env, authed, csrf_ok, is_admin, user, error, bad_csrf, to_login,
