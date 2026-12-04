@@ -30,7 +30,8 @@
 #   rollback     oprirea cascadei invatate (fara sudo): data/cascade-off + T1_CASCADE=off; afiseaza
 #                comenzile omului pentru restul (unitati, chei, codul vechi). Optiuni: --systemd
 #                (OMUL, sudo: opreste soc-learn* si reporneste orchestratorul), --chei (OMUL, contul
-#                elastic: invalideaza cheile soc-learning-writer, soc-alert-tags si soc-alert-close).
+#                elastic: invalideaza cheile soc-learning-writer, soc-alert-tags, soc-alert-close,
+#                soc-waf-writer si soc-waf-reader).
 #   snapshot-test  OMUL, contul elastic: ruleaza politica soc-daily o data si restaureaza
 #                verdicts-history intr-o copie temporara (stearsa la final). La cerere.
 #
@@ -1273,6 +1274,10 @@ step_rollback() {
   printf 'off' | set_env T1_CASCADE && ok "T1_CASCADE=off in soc.env (efect la urmatoarea repornire)"
   # faza 29 (autoinchidere): oprirea de urgenta a inchiderii automate (efect de la cazul urmator)
   touch "$LAB/data/autonomy-auto-close.disabled" && ok "data/autonomy-auto-close.disabled pus (inchiderea automata oprita)"
+  # faza 29 (integrare): oprirea de urgenta WAF: soc-waf-push trimite pachet GOL pe tinte (scoate toate
+  # regulile SOC, si cu WAF_PUSH=off, fara ES), iar promovarea automata in blocare se opreste.
+  touch "$LAB/data/autonomy-waf.disabled" "$LAB/data/autonomy-waf-enforce.disabled" \
+    && ok "data/autonomy-waf.disabled + autonomy-waf-enforce.disabled puse (regulile WAF SOC scoase la urmatoarea livrare)"
 
   say "rollback 2. Bucla de invatare (unitatile soc-learn*)"
   if [ "$do_systemd" = 1 ]; then
@@ -1290,10 +1295,10 @@ step_rollback() {
     note "OMUL, cu sudo: bash deploy/install.sh rollback --systemd   (opreste soc-learn*, reporneste orchestratorul)"
   fi
 
-  say "rollback 3. Cheile cascadei si a inchiderii automate (soc-learning-writer, soc-alert-tags, soc-alert-close)"
+  say "rollback 3. Cheile cascadei, inchiderii automate si WAF (soc-learning-writer, soc-alert-tags, soc-alert-close, soc-waf-writer, soc-waf-reader)"
   if [ "$do_keys" = 1 ]; then
     adm_login
-    for name in soc-learning-writer soc-alert-tags soc-alert-close; do
+    for name in soc-learning-writer soc-alert-tags soc-alert-close soc-waf-writer soc-waf-reader; do
       # Invalidarea dupa nume e idempotenta (a doua oara: 0 chei invalidate).
       adm DELETE "$ES/_security/api_key" "{\"name\": \"$name\"}"
       [ "$ADM_CODE" = 200 ] || die "invalidarea cheii $name: HTTP $ADM_CODE"
@@ -1301,6 +1306,7 @@ step_rollback() {
       ok "cheia $name: $n invalidate"
     done
     del_env ES_LEARNING_WRITER_API_KEY; del_env KIBANA_ALERT_TAGS_API_KEY; del_env KIBANA_ALERT_CLOSE_API_KEY
+    del_env ES_WAF_WRITER_API_KEY; del_env ES_WAF_READER_API_KEY
     ok "cheile scoase din soc.env (reporneste orchestratorul si label_ui)"
   else
     note "cheile raman valabile (cascada oprita nu le foloseste). Invalidare, OMUL cu contul elastic:"

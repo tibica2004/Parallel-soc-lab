@@ -140,8 +140,6 @@ Tintele noi exista (2026-12-04) dar nu sunt integrate in SOC. Refacerea vechilor
 
 ## 5. Datorii de cod (nu blocheaza productia)
 
-- [ ] `deploy/install.sh rollback` nu pune `data/autonomy-waf.disabled` si `--chei` nu invalideaza
-      `soc-waf-writer` / `soc-waf-reader` (WAF-ul se opreste de mana: fisierul de oprire).
 - [ ] Eticheta Kibana separata pentru motivele `investigate` (azi primesc "atac-probabil", `ops/kibana_tags.py`).
 - [ ] `_id` determinist si pentru constatarile Tier 2 lente (LENT).
 - [ ] Lacat GPU intre procese (orchestrator / harness / OpenClaw): poarta de concurenta e doar in orchestrator.
