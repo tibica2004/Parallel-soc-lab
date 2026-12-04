@@ -270,6 +270,12 @@ step_admin() {
   adm_must PUT "$ES/soc-buckets/_mapping" '{
     "dynamic_templates": [{"dp_values": {"path_match": "values.*", "mapping": {"type": "keyword"}}}]}' \
     "soc-buckets: values.* keyword"
+  # faza 29 (etichete): numaratorile pe trei decizii + voturile in asteptare (campuri noi, aditive;
+  # coada de aprobare merge si fara ele, pe labeled_at, dar cu ele cauta direct grupurile cu voturi pending).
+  adm_must PUT "$ES/soc-buckets/_mapping" '{"properties": {
+    "votes_escalate": {"type": "integer"}, "votes_drop": {"type": "integer"},
+    "votes_investigate": {"type": "integer"}, "pending_votes": {"type": "integer"}}}' \
+    "soc-buckets: campurile faza 29 (etichete)"
   # soc-learning-audit: auditul buclei de invatare (tranzitiile modelelor), doar adaugare.
   ensure_index soc-learning-audit '{
     "settings": {"number_of_replicas": 0},
