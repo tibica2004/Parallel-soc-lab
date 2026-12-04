@@ -37,6 +37,8 @@
 {% if view == "list" %}
   <p class="filters">{% for v in views %}<a href="/waf?state={{ v }}" class="{{ 'on' if v == state else '' }}">{{ {'proposed': 'propuse', 'active': 'active (umbra / blocare)', 'closed': 'inchise', 'all': 'toate'}[v] }}</a>{% endfor %}</p>
   {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+  {% if nets_error %}<p class="err" role="alert">WAF_BLOCKABLE_NETS refuzat: {{ nets_error }}. Nicio retea privata nu e blocabila; aprobarea / promovarea sunt oprite.</p>
+  {% else %}<p class="mut">Retele private blocabile pe IP (WAF_BLOCKABLE_NETS): {{ nets|join(', ') if nets else 'niciuna (niciun IP privat nu se blocheaza)' }}.</p>{% endif %}
   {% if gates %}<p class="mut">Autonomie:
     {% for k, g in gates.items() %}{{ k }} = {{ g.mode }} ({{ 'permisa' if g.allowed else 'nu' }}: {{ g.reason }}){% if not loop.last %}; {% endif %}{% endfor %}</p>{% endif %}
   <div class="wrap"><table class="tbl">
@@ -62,6 +64,7 @@
     <dt>stare</dt><dd class="st-{{ r.state }}">{{ r.state }}</dd>
     <dt>sablon · tinta</dt><dd>{{ r.template }} · {{ r.target }}</dd>
     <dt>parametri</dt><dd>{% for k, v in (r.params or {}).items() %}{% if v is not none %}{{ k }} = {{ v }}<br>{% endif %}{% endfor %}</dd>
+    {% if ip_status %}<dt>IP-ul acum</dt><dd class="err">{{ ip_status }}: nu se aproba si nu se promoveaza (ciclul de viata o retrage / respinge)</dd>{% endif %}
     <dt>creata · aprobata</dt><dd>{{ r.created_at }} · {{ r.approved_by or '-' }} {{ r.approved_at or '' }}</dd>
     <dt>umbra din · blocare din</dt><dd>{{ r.shadow_since or '-' }} · {{ r.enforce_since or '-' }}</dd>
     <dt>expira</dt><dd>{{ r.expires_at or 'nu' }}</dd>

@@ -38,7 +38,9 @@ MSGS = {"ok": "Facut.", "state": "Regula nu mai e in starea care permite actiune
         "conflict": "Regula s-a schimbat intre timp: reincarca si incearca din nou.",
         "neconfirmat": "NU s-a facut nimic: bifeaza confirmarea.", "esuat": "Scrierea a esuat (vezi jurnalul).",
         "missing": "Regula nu exista.",
-        "protejat": "NU s-a facut nimic: IP-ul regulii e acum protejat (never_block / intern)."}
+        "protejat": "NU s-a facut nimic: IP-ul regulii e acum protejat (never_block / intern).",
+        "configurare": "NU s-a facut nimic: WAF_BLOCKABLE_NETS e refuzat (vezi pagina /waf); "
+                       "doar respingerea si retragerea merg."}
 
 
 def register(app: FastAPI, *, env, authed, csrf_ok, is_admin, user, error, bad_csrf, to_login,
@@ -69,11 +71,12 @@ def register(app: FastAPI, *, env, authed, csrf_ok, is_admin, user, error, bad_c
                          gates={}, error="ES_WAF_WRITER_API_KEY lipseste (pasul admin): nu exista reguli de aratat.")
         rows = WR.list_rules(es, states=VIEWS[state])
         allr = WR.list_rules(es, states=None)
+        cfg = WAF.WafConfig.from_env()
         targets = sorted({d.get("target") for d in allr if isinstance(d.get("target"), str)
-                          and re.match(TARGET_RE, d["target"])} | set(WAF.WafConfig.from_env().targets))
+                          and re.match(TARGET_RE, d["target"])} | set(cfg.targets))
         gates = {g.kind: g for g in (A.gate(A.KIND_SHADOW, allr), A.gate(A.KIND_ENFORCE, allr))}
         return _page(request, "list", rows=rows, state=state, views=list(VIEWS), targets=targets,
-                     gates=gates, error="")
+                     gates=gates, error="", nets=list(cfg.ip_policy.nets), nets_error=cfg.ip_policy_error)
 
     @app.get("/waf/r/{proposal_id}", response_class=HTMLResponse)
     def waf_rule(request: Request, proposal_id: str, msg: str = ""):
@@ -86,8 +89,15 @@ def register(app: FastAPI, *, env, authed, csrf_ok, is_admin, user, error, bad_c
         doc = got[0]
         st = doc.get("state")
         allowed = [a for a in ACTIONS if st in {s.value for s in WAF.HUMAN_ACTIONS[a][0]}]
+        # faza 30 (waf-retele): IP-ul regulii nu (mai) e blocabil -> fara aprobare / promovare
+        ip = (doc.get("params") or {}).get("src_ip") if isinstance(doc.get("params"), dict) else None
+        cfg = WAF.WafConfig.from_env()
+        ip_status = (WAF.ip_protection(str(ip), cfg) if ip else None) or \
+            (f"WAF_BLOCKABLE_NETS refuzat ({cfg.ip_policy_error})" if ip and cfg.ip_policy_error else None)
+        if ip_status:
+            allowed = [a for a in allowed if a not in ("approve", "promote")]
         return _page(request, "rule", r=doc, allowed=allowed, confirm=CONFIRM,
-                     msg=MSGS.get(msg, ""), msg_ok=msg == "ok")
+                     msg=MSGS.get(msg, ""), msg_ok=msg == "ok", ip_status=ip_status)
 
     @app.post("/waf/r/{proposal_id}/{act}")
     def waf_act(request: Request, proposal_id: str, act: str, csrf: str = Form(""),
@@ -125,7 +135,7 @@ def register(app: FastAPI, *, env, authed, csrf_ok, is_admin, user, error, bad_c
         if es is None:
             return error(request, 503, "ES_WAF_WRITER_API_KEY lipseste.")
         text, sha, n = WAF.bundle_preview(WR.list_rules(es, states=(WafState.SHADOW, WafState.ENFORCE),
-                                                        target=target), target)
+                                                        target=target), target, WAF.WafConfig.from_env())
         head = (f"# soc-waf PREVIZUALIZARE (doar citire) pentru tinta {target}: {n} reguli active, "
                 f"sha256(conf_text)={sha}\n# Pachetul real (serial, livrare, configtest) il face ops/waf_push.\n")
         return Response(head + text, media_type="text/plain; charset=utf-8",

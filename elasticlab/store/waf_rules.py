@@ -26,9 +26,10 @@ def valid_id(proposal_id: str) -> bool:
     return bool(re.match(WAF_PROPOSAL_ID_RE, proposal_id or ""))
 
 
-def to_rule(doc: dict) -> WafRule:
-    """Documentul din index -> WafRule validat (ValidationError pe un document stricat)."""
-    return WafRule.model_validate({k: v for k, v in doc.items() if k in RULE_FIELDS})
+def to_rule(doc: dict, context: dict | None = None) -> WafRule:
+    """Documentul din index -> WafRule validat (ValidationError pe un document stricat). Faza 30:
+    `context` = contextul de validare al contractului (contracts/waf.waf_context / waf_read_context)."""
+    return WafRule.model_validate({k: v for k, v in doc.items() if k in RULE_FIELDS}, context=context)
 
 
 def load(es, proposal_id: str) -> tuple[dict, int, int] | None:
@@ -69,13 +70,13 @@ def list_rules(es, states=None, target: str | None = None, size: int = LIST_MAX,
     return [h["_source"] for h in hits]
 
 
-def active_for_target(es, target: str) -> list[WafRule]:
+def active_for_target(es, target: str, context: dict | None = None) -> list[WafRule]:
     """Regulile active (shadow + enforce) ale unei tinte, ca WafRule: ce intra in pachetul ei
     (folosit de livrare). Un document stricat e sarit, nu opreste pachetul."""
     out = []
     for d in list_rules(es, states=ACTIVE_STATES, target=target):
         try:
-            out.append(to_rule(d))
+            out.append(to_rule(d, context))
         except Exception:  # noqa: BLE001 — documentul stricat nu intra in pachet
             continue
     return out

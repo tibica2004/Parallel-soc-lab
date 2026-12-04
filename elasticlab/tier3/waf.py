@@ -39,8 +39,9 @@ from pydantic import ValidationError
 from elasticlab.contracts.schemas import MITRE_RE
 from elasticlab.contracts.waf import (ACTIVE_STATES, TARGET_RE, WAF_IP_TTL_MAX_H, WAF_RULE_ID_MIN,
                                       WafEvidence, WafParams, WafRule, WafState,
-                                      WafTemplate)
+                                      WafTemplate, waf_context, waf_read_context)
 from elasticlab.core import policy
+from elasticlab.ops import targets as T
 from elasticlab.store import waf_rules as WR
 from elasticlab.store import writer as W
 from elasticlab.tier3 import waf_autonomy as A
@@ -125,6 +126,15 @@ class WafConfig:
     hits_lookback_h: int = 168
     webroot: str = "/var/www/html"
     targets: frozenset[str] = frozenset()
+    # faza 30 (waf-retele): retelele private blocabile (WAF_BLOCKABLE_NETS, implicit niciuna) si
+    # never_block din config/targets.yml (citit doar cand lista nu e goala). O lista refuzata la
+    # incarcare -> ip_policy_error: rularea --waf nu schimba nimic si iese cu 1; /waf o arata.
+    ip_policy: T.WafIpPolicy = T.WafIpPolicy()
+    ip_policy_error: str | None = None
+
+    def ctx(self) -> dict:
+        """Contextul de validare al contractului pentru reguli NOI / activate."""
+        return waf_context(self.ip_policy.nets)
 
     @staticmethod
     def from_env(env=None) -> "WafConfig":
@@ -139,6 +149,11 @@ class WafConfig:
         tg = frozenset(t.strip().lower() for t in (env.get("WAF_TARGETS") or "").split(",")
                        if re.match(TARGET_RE, t.strip().lower()))
         root = (env.get("WAF_WEBROOT") or "/var/www/html").rstrip("/") or "/var/www/html"
+        pol, perr = T.WafIpPolicy(), None
+        try:
+            pol = T.waf_ip_policy(env)
+        except ValueError as e:      # refuzat: nicio retea privata blocabila + eroare vizibila
+            perr = str(e)[:300]
         return WafConfig(
             shadow_window_h=i("WAF_SHADOW_WINDOW_H", 24, 1, 24 * 30),
             ip_ttl_h=i("WAF_IP_TTL_H", 24, 1, WAF_IP_TTL_MAX_H),
@@ -151,7 +166,7 @@ class WafConfig:
             max_unknown_hits=i("WAF_SHADOW_MAX_UNKNOWN_HITS", 0, 0, 1_000_000),
             crs_threshold=i("WAF_CRS_ANOMALY_THRESHOLD", 20, 1, 1000),
             hits_lookback_h=i("WAF_HITS_LOOKBACK_H", 168, 1, 24 * 30),
-            webroot=root, targets=tg)
+            webroot=root, targets=tg, ip_policy=pol, ip_policy_error=perr)
 
 
 # ==============================================================================
@@ -361,15 +376,32 @@ def dedup_key(target: str, template: WafTemplate | str, params: WafParams) -> st
     return hashlib.sha256(body.encode()).hexdigest()
 
 
-def ip_refusal(ip: str | None, protected: frozenset[str]) -> str | None:
-    """Motivul pentru care IP-ul NU poate fi blocat, sau None. never_block (NEVER_BLOCK_IPS +
-    `protected`: IP-urile benign cunoscute), privat / rezervat (policy.is_protected + contractul)."""
+def ip_protection(ip: str | None, cfg: WafConfig, extra: frozenset[str] = frozenset()) -> str | None:
+    """Motivul pentru care IP-ul NU se blocheaza ACUM, sau None. Faza 30: in loc de policy.is_protected
+    (care refuza orice IP privat), aceeasi regula plus retelele declarate blocabile: never_block
+    (`extra`, NEVER_BLOCK_IPS citit la fiecare apel, listele din targets.yml) castiga mereu; apoi
+    contractul (privat in afara WAF_BLOCKABLE_NETS, loopback, rezervat...). Fara lista = ca in faza 29."""
     if not ip:
         return "fara IP"
-    if policy.is_protected(ip, protected):
-        return "IP protejat (never_block / intern / benign cunoscut)"
+    t = ip.strip()
+    if t in extra:
+        return "IP protejat (benign cunoscut)"
+    if t in policy.never_block_ips():
+        return "IP protejat (never_block)"
+    why = cfg.ip_policy.refusal(t)
+    return f"IP protejat ({why})" if why else None
+
+
+def ip_refusal(ip: str | None, protected: frozenset[str], cfg: WafConfig | None = None) -> str | None:
+    """Motivul pentru care IP-ul NU poate fi blocat, sau None (generarea). never_block (NEVER_BLOCK_IPS +
+    `protected`: IP-urile benign cunoscute + targets.yml), privat in afara WAF_BLOCKABLE_NETS / rezervat
+    (ip_protection + contractul, cu acelasi context)."""
+    cfg = cfg or WafConfig()
+    why = ip_protection(ip, cfg, protected)
+    if why:
+        return why
     try:
-        WafParams(src_ip=ip)
+        WafParams.model_validate({"src_ip": ip}, context=cfg.ctx())
     except ValidationError:
         return "IP refuzat de contract"
     return None
@@ -387,7 +419,7 @@ def candidates_from(facts: list[WebFact], cfg: WafConfig, protected: frozenset[s
             refused.append({"verdict_id": f.verdict_id, "template": t.value, "reason": "tinta necunoscuta"})
             return
         try:
-            p = WafParams(**params)
+            p = WafParams.model_validate(params, context=cfg.ctx())
             R.render(t, p, WAF_RULE_ID_MIN, R.Mode.SHADOW, "w" + "0" * 24,
                      expires_at=datetime(2100, 1, 1, tzinfo=timezone.utc))      # se poate randa?
         except (ValidationError, ValueError) as e:
@@ -411,7 +443,7 @@ def candidates_from(facts: list[WebFact], cfg: WafConfig, protected: frozenset[s
         allowed = RULE_TEMPLATES.get(f.rule_id, ())
         tgt = target_for(f.host, cfg)
         if WafTemplate.BLOCK_SRC_IP in allowed:
-            why = ip_refusal(f.src_ip, protected)
+            why = ip_refusal(f.src_ip, protected, cfg)
             if why:
                 refused.append({"verdict_id": f.verdict_id, "template": "block_src_ip", "reason": why})
             else:
@@ -503,7 +535,7 @@ def build_rule(c: Candidate, rule_id: int, now: datetime, cfg: WafConfig) -> tup
         expires_at=now + timedelta(hours=cfg.ip_ttl_h) if c.template is WafTemplate.BLOCK_SRC_IP else None,
         evidence=WafEvidence(verdict_ids=tuple(c.verdict_ids[:50]), incident_ids=tuple(c.incident_ids[:20]),
                              attack_techniques=tuple(c.techniques[:10]), hits_observed=c.count))
-    rule = WafRule.model_validate(render_rule(rule).model_dump())
+    rule = WafRule.model_validate(render_rule(rule).model_dump(), context=cfg.ctx())
     doc = rule_doc(rule, dedup=c.key, now=now, meta={
         "src_ips": c.src_ips[:50], "bucket_ids": c.bucket_ids[:50],
         "ttl_h": cfg.ip_ttl_h if c.template is WafTemplate.BLOCK_SRC_IP else None})
@@ -672,9 +704,11 @@ def decide(doc: dict, ctx: Ctx) -> Step | None:
     if st is WafState.PROPOSED and created + timedelta(hours=ctx.cfg.proposal_ttl_h) <= now:
         return Step(WafState.EXPIRED, AUTO, f"propunere neaprobata in {ctx.cfg.proposal_ttl_h} h")
     ip = (doc.get("params") or {}).get("src_ip")
-    if ip and policy.is_protected(ip):          # NEVER_BLOCK_IPS schimbat dupa propunere
+    # NEVER_BLOCK_IPS / targets.yml schimbate dupa propunere sau reteaua scoasa din WAF_BLOCKABLE_NETS
+    why = ip_protection(ip, ctx.cfg) if ip else None
+    if why:
         to = WafState.ROLLED_BACK if st in ACTIVE_STATES else WafState.REJECTED
-        return Step(to, AUTO, "IP-ul e acum protejat (never_block)")
+        return Step(to, AUTO, f"IP-ul e acum protejat (never_block / neblocabil: {why})")
     if doc.get("proposal_id") in ctx.dropped:
         to = WafState.ROLLED_BACK if st in ACTIVE_STATES else WafState.REJECTED
         return Step(to, AUTO, "dovezile au fost etichetate Drop/benign de om")
@@ -707,11 +741,17 @@ def decide(doc: dict, ctx: Ctx) -> Step | None:
 
 def apply_step(doc: dict, step: Step, now: datetime, cfg: WafConfig) -> dict:
     """Documentul dupa tranzitie (validat prin WafRule si re-randat). Pur."""
-    rule = WR.to_rule(doc)
+    # Faza 30: retragerea (stare terminala) nu blocheaza nimic: documentul se citeste fara politica
+    # retelelor private, ca o regula al carei IP nu mai e blocabil sa poata iesi din starea activa.
+    vctx = waf_read_context() if step.to in TERMINAL else cfg.ctx()
+    try:
+        rule = WR.to_rule(doc, vctx)
+    except ValidationError as e:
+        raise ValueError(f"document nevalid: {e.errors()[0].get('msg', '')[:200]}") from None
     frm = rule.state
     if (step.to in ACTIVE_STATES or step.to is WafState.APPROVED) and rule.params.src_ip \
-            and policy.is_protected(rule.params.src_ip):
-        raise ValueError("IP protejat (never_block): regula nu se activeaza")
+            and ip_protection(rule.params.src_ip, cfg):
+        raise ValueError("IP protejat (never_block / neblocabil): regula nu se activeaza")
     upd: dict = {"state": step.to}
     meta = dict(doc.get("meta") or {})
     if step.to is WafState.APPROVED:
@@ -728,8 +768,8 @@ def apply_step(doc: dict, step: Step, now: datetime, cfg: WafConfig) -> dict:
             meta["promoted_by"] = step.actor
         elif rule.approved_by and rule.approved_by != AUTO:
             meta["approved_by_human"] = rule.approved_by
-    new = render_rule(WafRule.model_validate({**rule.model_dump(), **upd}))
-    WafRule.model_validate(new.model_dump())          # contractul: approved_by pe enforce etc.
+    new = render_rule(WafRule.model_validate({**rule.model_dump(), **upd}, context=vctx))
+    WafRule.model_validate(new.model_dump(), context=vctx)   # contractul: approved_by pe enforce etc.
     out = rule_doc(new, dedup=doc.get("dedup_key") or dedup_key(new.target, new.template, new.params),
                    now=now, base=doc, meta=meta)
     if step.to is WafState.SHADOW:
@@ -772,14 +812,18 @@ def dropped_ids(rules: list[dict], verdict_gt: dict[str, str], bucket_consensus:
     return frozenset(out)
 
 
-def bundle_preview(rules: list[dict], target: str) -> tuple[str, str, int]:
+def bundle_preview(rules: list[dict], target: str, cfg: WafConfig | None = None) -> tuple[str, str, int]:
     """(conf_text, sha256, numar) pentru o tinta: regulile active ale ei si cele "all", in ordinea
-    rule_id. Doar previzualizare (serialul si livrarea sunt ale ops/waf_push)."""
+    rule_id. Doar previzualizare (serialul si livrarea sunt ale ops/waf_push). Faza 30: fara regulile
+    pe IP-uri care nu (mai) sunt blocabile (livrarea le exclude la fel)."""
+    cfg = cfg or WafConfig.from_env()
     picked = []
     for d in rules:
         try:
-            r = WR.to_rule(d)
+            r = WR.to_rule(d, cfg.ctx())
         except ValidationError:
+            continue
+        if r.params.src_ip and ip_protection(r.params.src_ip, cfg):
             continue
         if r.state in ACTIVE_STATES and r.target in (target, "all") and r.rule_text:
             picked.append((r.rule_id, r.rule_text))
@@ -948,6 +992,8 @@ def human_action(es, proposal_id: str, action: str, user: str, now: datetime,
     if action not in HUMAN_ACTIONS:
         return "action", None
     frm, to = HUMAN_ACTIONS[action]
+    if cfg.ip_policy_error and action in ("approve", "promote"):
+        return "configurare", None      # faza 30: WAF_BLOCKABLE_NETS refuzat; retragerea merge oricum
     if action == "approve":
         res, doc = transition(es, proposal_id, Step(WafState.APPROVED, user, "aprobata de om"), now, cfg, frm)
         if res != "ok":
@@ -1010,7 +1056,7 @@ def measure(es, rules: list[tuple[dict, int, int]], now: datetime, cfg: WafConfi
         rep.hits[d.get("proposal_id")] = c
         if write and new != d:
             try:
-                WR.to_rule(new)
+                WR.to_rule(new, waf_read_context())      # forma; politica IP o aplica ciclul de viata
                 W.update_waf_rule(es, d["proposal_id"], new, seq_no=s, primary_term=p)
                 g = WR.load(es, d["proposal_id"])
                 out.append(g if g else (new, s, p))
@@ -1101,6 +1147,11 @@ def run(write: bool, hours: int = 24, es=None, now: datetime | None = None, env=
     now = now or datetime.now(timezone.utc)
     cfg = WafConfig.from_env(env)
     rep = Report(mode="scriere" if write else "dry-run")
+    if cfg.ip_policy_error:
+        # faza 30: lista refuzata la incarcare -> nimic nu se schimba (nici retrageri in masa din cauza
+        # unei greseli de configurare); iesirea 1 o face vizibila (soc-tier3 -> OnFailure).
+        rep.errors.append(f"configurare refuzata: {cfg.ip_policy_error}")
+        return rep
     if es is None:
         es = W.waf_client()
     if es is None:
