@@ -13,6 +13,9 @@ Principii (CLAUDE.md, aplicate la WAF):
   altfel o face omul;
 - id-urile regulilor SOC sunt in intervalul rezervat [WAF_RULE_ID_MIN, WAF_RULE_ID_MAX];
 - un IP din never_block / privat / rezervat nu poate fi tinta unei reguli de blocare pe IP;
+  faza 30 (waf-retele): exceptie doar retelele private declarate blocabile (WAF_BLOCKABLE_NETS,
+  implicit nicio retea), date validatorului prin contextul Pydantic (`waf_context`); loopback,
+  link-local, multicast, nespecificat si rezervat raman refuzate mereu;
 - orice regula de blocare pe IP are expirare (ttl), cel mult WAF_IP_TTL_MAX_H ore.
 """
 from __future__ import annotations
@@ -21,9 +24,10 @@ import ipaddress
 import re
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Literal
+from typing import Iterable, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 WAF_SCHEMA_VERSION = 1
 
@@ -82,13 +86,17 @@ class WafParams(BaseModel):
 
     @field_validator("src_ip")
     @classmethod
-    def _ip(cls, v: str | None) -> str | None:
+    def _ip(cls, v: str | None, info: ValidationInfo) -> str | None:
         if v is None:
             return v
         ip = ipaddress.ip_address(v)        # ValueError -> respins de Pydantic
-        if ip.is_private or ip.is_loopback or ip.is_reserved or ip.is_multicast \
-                or ip.is_link_local or ip.is_unspecified:
-            raise ValueError("src_ip privat/rezervat nu se blocheaza")
+        ctx = info.context if isinstance(info.context, dict) else {}
+        why = _always_refused(ip)
+        if why is None and ctx.get(WAF_CTX_IP_POLICY) != WAF_IP_POLICY_DEFERRED:
+            why = ip_block_refusal(ip, ctx.get(WAF_CTX_BLOCKABLE_NETS) or ())
+        if why:
+            # tip propriu: livrarea / ciclul de viata deosebesc "IP neblocabil" de un document stricat
+            raise PydanticCustomError(WAF_IP_ERROR, "src_ip nu se blocheaza: {why}", {"why": why})
         return str(ip)
 
 
@@ -219,3 +227,128 @@ def rule_ids_in_conf(conf_text: str) -> list[int]:
     """Id-urile `id:N` din textul unui pachet; livrarea refuza pachetul daca vreunul e in afara
     intervalului rezervat SOC."""
     return [int(m) for m in _RULE_ID_IN_TEXT.findall(conf_text)]
+
+
+# ------------------------------------------------------------------ faza 30 (waf-retele)
+# Retele PRIVATE blocabile pe IP (WAF_BLOCKABLE_NETS; implicit niciuna = comportamentul fazei 29: orice
+# IP privat e refuzat). Contractul nu citeste mediul si nu cunoaste tintele: lista ii vine prin
+# contextul validarii Pydantic (`WafRule.model_validate(doc, context=waf_context(nets))`), construita
+# si verificata de cod (ops/targets.waf_ip_policy: retelele proprii SOC/tinte sunt refuzate la
+# incarcare). Fara context = nicio retea privata blocabila. never_block (NEVER_BLOCK_IPS,
+# config/targets.yml) castiga mereu, dar e verificat de apelanti (generare, livrare), nu aici.
+WAF_CTX_BLOCKABLE_NETS = "waf_blockable_nets"
+# Citirea documentelor existente (pentru retragere, masurare, livrare): forma se valideaza, dar politica
+# retelelor private se aplica explicit de apelant (o regula activa al carei IP nu mai e blocabil trebuie
+# sa poata fi RETRASA, nu sa blocheze citirea). Loopback / link-local / multicast / rezervat: refuzate
+# si asa.
+WAF_CTX_IP_POLICY = "waf_ip_policy"
+WAF_IP_POLICY_DEFERRED = "deferred"
+WAF_IP_ERROR = "waf_ip_not_blockable"
+WAF_BLOCKABLE_MIN_PREFIX_V4 = 16        # mai larg de /16 = refuzat (ex. tot 10.0.0.0/8)
+WAF_BLOCKABLE_MIN_PREFIX_V6 = 48
+WAF_BLOCKABLE_MAX_NETS = 20
+
+IpNet = ipaddress.IPv4Network | ipaddress.IPv6Network
+# Retelele care nu se blocheaza niciodata, oricum ar fi declarate (o retea care le atinge e refuzata).
+_NEVER_NETS: tuple[IpNet, ...] = tuple(ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4", "255.255.255.255/32",
+    "::/128", "::1/128", "fe80::/10", "ff00::/8"))
+
+
+def _always_refused(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str | None:
+    if ip.is_unspecified:
+        return "nespecificat"
+    if ip.is_loopback:
+        return "loopback"
+    if ip.is_link_local:
+        return "link-local"
+    if ip.is_multicast:
+        return "multicast"
+    if ip.is_reserved:
+        return "rezervat"
+    return None
+
+
+def check_blockable_net(net: str | IpNet) -> IpNet:
+    """O retea declarata blocabila, in forma canonica; ValueError cu motivul. Nu stie de retelele
+    proprii SOC / tinte (le verifica ops/targets.waf_ip_policy, care le cunoaste)."""
+    try:
+        n = net if isinstance(net, (ipaddress.IPv4Network, ipaddress.IPv6Network)) \
+            else ipaddress.ip_network(str(net).strip(), strict=True)
+    except ValueError:
+        raise ValueError(f"{str(net)[:60]!r} nu e o retea valida (CIDR fara biti de host, ex. 10.10.0.0/24)") from None
+    minp = WAF_BLOCKABLE_MIN_PREFIX_V4 if n.version == 4 else WAF_BLOCKABLE_MIN_PREFIX_V6
+    if n.prefixlen < minp:
+        raise ValueError(f"{n} e prea larga (prefix /{n.prefixlen}; minim /{minp})")
+    bad = next((x for x in _NEVER_NETS if x.version == n.version and n.overlaps(x)), None)
+    if bad is not None:
+        raise ValueError(f"{n} atinge {bad} (loopback / link-local / multicast / nespecificat / rezervat)")
+    if not n.is_private:
+        raise ValueError(f"{n} nu e privata (IP-urile publice se blocheaza si fara lista)")
+    return n
+
+
+def parse_blockable_nets(raw: str | Iterable[str] | None,
+                         own: Iterable[str] = ()) -> tuple[IpNet, ...]:
+    """WAF_BLOCKABLE_NETS (virgula sau spatiu) -> retelele validate. ValueError cu motivul pentru: retea
+    invalida / prea larga / nu privata / care atinge loopback etc. si pentru orice retea care se
+    suprapune cu o adresa sau retea PROPRIE (`own`: IP-uri sau CIDR-uri ale SOC-ului si ale tintelor).
+    Gol / None = nicio retea (comportamentul implicit)."""
+    items = raw.replace(",", " ").split() if isinstance(raw, str) else [str(x) for x in (raw or ())]
+    if len(items) > WAF_BLOCKABLE_MAX_NETS:
+        raise ValueError(f"prea multe retele ({len(items)}; maxim {WAF_BLOCKABLE_MAX_NETS})")
+    owns: list[IpNet] = []
+    for o in own:
+        try:
+            owns.append(ipaddress.ip_network(str(o).strip(), strict=False))
+        except ValueError:
+            raise ValueError(f"adresa proprie invalida: {str(o)[:60]!r}") from None
+    out: list[IpNet] = []
+    for x in items:
+        n = check_blockable_net(x)
+        hit = next((o for o in owns if o.version == n.version and n.overlaps(o)), None)
+        if hit is not None:
+            raise ValueError(f"{n} se suprapune cu reteaua / adresa proprie {hit} (SOC sau tinta): "
+                             "nu se poate declara blocabila")
+        if n not in out:
+            out.append(n)
+    return tuple(out)
+
+
+def ip_block_refusal(ip: str | ipaddress.IPv4Address | ipaddress.IPv6Address,
+                     nets: Iterable[str | IpNet] = ()) -> str | None:
+    """De ce IP-ul NU poate fi tinta unei reguli block_src_ip (None = se poate). Fara `nets` = regula
+    fazei 29: privat / loopback / link-local / multicast / nespecificat / rezervat -> refuzat. Un IP
+    privat trece doar daca e intr-o retea din `nets` (fiecare reverificata cu check_blockable_net).
+    NU verifica never_block (o fac apelantii, care il cunosc)."""
+    try:
+        a = ip if isinstance(ip, (ipaddress.IPv4Address, ipaddress.IPv6Address)) \
+            else ipaddress.ip_address(str(ip).strip())
+    except ValueError:
+        return "IP invalid"
+    why = _always_refused(a)
+    if why:
+        return why
+    if not a.is_private:
+        return None
+    for n in nets:
+        net = check_blockable_net(n)
+        if net.version == a.version and a in net:
+            return None
+    return "privat (in afara retelelor declarate blocabile, WAF_BLOCKABLE_NETS)"
+
+
+def waf_context(nets: Iterable[str | IpNet] = ()) -> dict:
+    """Contextul de validare cu retelele private blocabile (deja verificate de ops/targets)."""
+    return {WAF_CTX_BLOCKABLE_NETS: tuple(check_blockable_net(n) for n in nets)}
+
+
+def waf_read_context() -> dict:
+    """Contextul pentru CITIREA documentelor existente: politica retelelor private o aplica apelantul."""
+    return {WAF_CTX_IP_POLICY: WAF_IP_POLICY_DEFERRED}
+
+
+def only_ip_policy_errors(e) -> bool:
+    """O ValidationError cauzata DOAR de politica IP-ului (regula buna, IP-ul nu mai e blocabil)."""
+    errs = e.errors() if hasattr(e, "errors") else []
+    return bool(errs) and all(x.get("type") == WAF_IP_ERROR for x in errs)

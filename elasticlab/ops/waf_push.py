@@ -7,6 +7,11 @@ soc-waf-rules (scrise de generarea din tier3, agentul 3) pentru tinta respectiva
 - fiecare regula: rule_sha256 trebuie sa fie sha256(rule_text); altfel pachetul tintei e REFUZAT
   (tinta ramane pe pachetul anterior) si unitatea esueaza (soc-notify-failure@);
 - regulile expirate (expires_at <= acum) nu se livreaza, chiar daca starea n-a fost inca actualizata;
+- faza 30 (waf-retele): regulile pe IP se verifica DIN NOU la livrare (ops/targets.waf_ip_policy):
+  never_block (NEVER_BLOCK_IPS + soc_host + listele din targets.yml) si retelele private blocabile
+  (WAF_BLOCKABLE_NETS, implicit niciuna). O regula al carei IP nu (mai) e blocabil e EXCLUSA din pachet
+  (retragere = directia sigura; jurnal + audit `excluded_ids`), nu opreste livrarea celorlalte.
+  WAF_BLOCKABLE_NETS refuzat la incarcare = configurare invalida (iesire 2), cu exceptia kill switch-ului;
 - conf_text = rule_text-urile in ordinea rule_id (ops/waf_conf.join_rules), RETROGRADAT la pass,log
   pentru regulile in starea shadow (mereu) si pentru toate cand SHADOW_MODE != "false"
   (ops/waf_conf.downgrade, transformare validata); validat cu aceeasi lista alba ca pe tinta;
@@ -57,7 +62,7 @@ from typing import Callable
 from pydantic import ValidationError
 
 from elasticlab.contracts.waf import (ACTIVE_STATES, WafApplyResult, WafBundle, WafParams, WafRule,
-                                      WafState, WafTemplate)
+                                      WafState, WafTemplate, waf_read_context)
 from elasticlab.ops import targets as T
 from elasticlab.ops import waf_conf as C
 from elasticlab.paths import REPO_ROOT
@@ -155,10 +160,18 @@ def verify_rule(r: WafRule) -> None:
         raise PushError(f"regula {r.rule_id} ({r.proposal_id}): rule_sha256 nu corespunde textului")
 
 
-def select_rules(rules: list[WafRule], target: str, now: datetime) -> list[WafRule]:
-    """Regulile active ale tintei (+ "all"), neexpirate, in ordinea rule_id."""
+def ip_excluded(r: WafRule, policy: T.WafIpPolicy | None = None) -> str | None:
+    """Faza 30: motivul pentru care o regula pe IP NU se livreaza (never_block / IP neblocabil), sau None."""
+    if not r.params.src_ip:
+        return None
+    return (policy or T.WafIpPolicy()).refusal(r.params.src_ip)
+
+
+def select_rules(rules: list[WafRule], target: str, now: datetime,
+                 policy: T.WafIpPolicy | None = None) -> list[WafRule]:
+    """Regulile active ale tintei (+ "all"), neexpirate, cu IP blocabil (faza 30), in ordinea rule_id."""
     out = [r for r in rules if r.state in ACTIVE_STATES and T.rule_applies(r.target, target)
-           and (r.expires_at is None or r.expires_at > now)]
+           and (r.expires_at is None or r.expires_at > now) and ip_excluded(r, policy) is None]
     return sorted(out, key=lambda r: r.rule_id)
 
 
@@ -203,11 +216,13 @@ class Plan:
     reason: str
     bundle: WafBundle | None = None
     previous_sha: str | None = None
+    excluded: list[int] = field(default_factory=list)     # faza 30: reguli pe IP neblocabil, scoase
 
 
 def plan_target(t: T.Target, rules: list[WafRule], st: TargetState, *, mode_: str, shadow: bool,
-                kill: bool, now: datetime) -> Plan:
+                kill: bool, now: datetime, policy: T.WafIpPolicy | None = None) -> Plan:
     """Ce trebuie facut pentru o tinta. Pur; serialul nou NU e inca scris in stare."""
+    excluded: list[int] = []
     if kill:
         if st.pushed_sha == EMPTY_SHA and st.last_outcome in IN_SYNC:
             return Plan(t.name, "nothing", "kill switch: tinta are deja pachetul gol")
@@ -217,17 +232,20 @@ def plan_target(t: T.Target, rules: list[WafRule], st: TargetState, *, mode_: st
     else:
         if mode_ == "off":
             return Plan(t.name, "nothing", "WAF_PUSH=off")
-        sel = select_rules(rules, t.name, now)
+        sel = select_rules(rules, t.name, now, policy)
+        excluded = sorted(r.rule_id for r in rules if r.state in ACTIVE_STATES
+                          and T.rule_applies(r.target, t.name) and ip_excluded(r, policy))
     conf_sha = C.sha256_text(render_conf(sel, shadow=shadow))
     serial = st.serial if (st.sha == conf_sha and st.serial >= 1) else st.serial + 1
     bundle = build_bundle(t.name, sel, serial=serial, now=now, shadow=shadow)
     if mode_ == "shadow" and not kill:
         if st.sha == bundle.bundle_sha256:
-            return Plan(t.name, "nothing", "shadow: pachet neschimbat", bundle, st.pushed_sha)
-        return Plan(t.name, "would_push", "shadow: AR livra", bundle, st.pushed_sha)
+            return Plan(t.name, "nothing", "shadow: pachet neschimbat", bundle, st.pushed_sha, excluded)
+        return Plan(t.name, "would_push", "shadow: AR livra", bundle, st.pushed_sha, excluded)
     if st.pushed_sha == bundle.bundle_sha256 and st.last_outcome in IN_SYNC:
-        return Plan(t.name, "nothing", "tinta are deja pachetul", bundle, st.pushed_sha)
-    return Plan(t.name, "push", "kill switch: pachet gol" if kill else "pachet nou", bundle, st.pushed_sha)
+        return Plan(t.name, "nothing", "tinta are deja pachetul", bundle, st.pushed_sha, excluded)
+    return Plan(t.name, "push", "kill switch: pachet gol" if kill else "pachet nou", bundle, st.pushed_sha,
+                excluded)
 
 
 # ------------------------------------------------------------------ dependintele (injectabile)
@@ -279,7 +297,9 @@ def read_active_rules(es) -> list[WafRule]:
     for h in hits:
         src = {k: v for k, v in (h.get("_source") or {}).items() if k in WafRule.model_fields}
         try:
-            out.append(WafRule.model_validate(src))
+            # faza 30: forma documentului; politica IP (never_block, retele blocabile) o aplica
+            # select_rules, ca o regula pe un IP devenit neblocabil sa fie exclusa, nu sa opreasca tot.
+            out.append(WafRule.model_validate(src, context=waf_read_context()))
         except ValidationError:
             bad.append(str(h.get("_id"))[:64])
     if bad:
@@ -349,7 +369,7 @@ class Summary:
     shadow: bool
     kill: bool
     counts: dict = field(default_factory=lambda: {"pushed": 0, "would_push": 0, "unchanged": 0,
-                                                  "failed": 0, "kill_switch_target": 0})
+                                                  "failed": 0, "kill_switch_target": 0, "excluded_ip": 0})
     errors: list[str] = field(default_factory=list)
     rules_active: int = 0
 
@@ -369,6 +389,7 @@ def _audit_doc(p: Plan, *, phase: str, mode_: str, shadow: bool, kill: bool, now
             "rule_ids": [r.rule_id for r in b.rules][:500] if b else [],
             "proposal_ids": [r.proposal_id for r in b.rules][:500] if b else [],
             "blocking_ids": deny, "outcome": outcome, "detail": (detail or "")[:300] or None,
+            "excluded_ids": p.excluded[:500],
             "rollback": "touch data/autonomy-waf.disabled (pachet gol pe toate tintele) sau, pe tinta, "
                         "touch /etc/soc/waf-disabled",
         },
@@ -449,6 +470,14 @@ def run(*, env: dict | None = None, now: datetime | None = None, cfg: T.TargetsC
     shadow = shadow_on(env)
     kill = kill_file(env).exists()
     targets = cfg.enabled()
+    try:
+        policy = T.waf_ip_policy(env, cfg)        # faza 30: WAF_BLOCKABLE_NETS + never_block
+    except ValueError as e:
+        if not kill:
+            log.error("configurare invalida: %s", e)
+            return 2
+        log.error("%s; kill switch activ: livrez totusi pachetul gol", e)
+        policy = T.WafIpPolicy()
     if mode_ == "off" and not kill:
         log.info("WAF_PUSH=off: nimic de facut (%d tinte activate)", len(targets))
         return 0
@@ -477,10 +506,15 @@ def run(*, env: dict | None = None, now: datetime | None = None, cfg: T.TargetsC
             for r in rules:
                 if r.target not in known:
                     log.warning("regula %d are tinta necunoscuta %r (nu e in targets.yml)", r.rule_id, r.target)
+                why = ip_excluded(r, policy)
+                if why and r.state in ACTIVE_STATES:
+                    s.counts["excluded_ip"] += 1
+                    log.warning("regula %d (%s): IP-ul nu se livreaza (%s); ciclul de viata o retrage",
+                                r.rule_id, r.proposal_id, why)
         for t in targets:
             st = state.setdefault(t.name, TargetState())
             try:
-                p = plan_target(t, rules, st, mode_=mode_, shadow=shadow, kill=kill, now=now)
+                p = plan_target(t, rules, st, mode_=mode_, shadow=shadow, kill=kill, now=now, policy=policy)
             except PushError as e:
                 s.counts["failed"] += 1
                 s.errors.append(f"{t.name}: {e}")
@@ -495,7 +529,7 @@ def run(*, env: dict | None = None, now: datetime | None = None, cfg: T.TargetsC
             if plan_only:
                 print(json.dumps({"target": t.name, "action": p.action, "reason": p.reason,
                                   "serial": b.serial if b else None, "sha": b.bundle_sha256 if b else None,
-                                  "rules": [r.rule_id for r in b.rules] if b else [],
+                                  "rules": [r.rule_id for r in b.rules] if b else [], "excluded": p.excluded,
                                   "blocking": C.blocking_ids(b.conf_text) if b else []}, ensure_ascii=True))
                 if b is not None and p.action != "nothing":
                     print(b.conf_text, end="")
