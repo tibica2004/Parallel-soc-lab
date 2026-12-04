@@ -398,6 +398,22 @@ step_admin() {
       "rollbacks": {"type": "long"}, "reopened_alerts": {"type": "long"},
       "refused": {"type": "object", "dynamic": true}}}}' \
     "soc-metrics: autoclose.* mapate"
+  # faza 29 (llm-fiabil): disponibilitatea modelului local, rezerva, circuitul si coada de amanare
+  # (type=cycle) si sonda rezervei (type=llm_probe). Inainte de pornirea codului nou (altfel dinamic).
+  ensure_fields soc-metrics '{
+    "llm_available": {"type": "boolean"}, "degraded": {"type": "keyword"},
+    "llm_circuit": {"type": "object", "dynamic": true}, "llm_calls_by_endpoint": {"type": "object", "dynamic": true},
+    "fallback_verdicts": {"type": "long"}, "deferred": {"type": "long"}, "deferred_new": {"type": "long"},
+    "deferred_resumed": {"type": "long"}, "deferred_expired": {"type": "long"},
+    "deferred_oldest_min": {"type": "float"}, "deferred_by_why": {"type": "object", "dynamic": true},
+    "fallback_model": {"type": "keyword"}, "fallback_ok": {"type": "boolean"},
+    "fallback_error": {"type": "keyword"}, "fallback_consecutive_failures": {"type": "long"}}' \
+    "soc-metrics: campurile faza 29 (model local, rezerva, amanare) mapate"
+  # faza 29 (llm-fiabil): ce model a dat verdictul si amanarea lui (verdicts-history).
+  ensure_fields verdicts-history '{"models_used": {"type": "keyword"}, "llm_fallback": {"type": "boolean"},
+    "deferred_why": {"type": "keyword"}, "deferred_s": {"type": "long"},
+    "deferred_attempts": {"type": "long"}, "deferred_expired": {"type": "boolean"}}' \
+    "verdicts-history: campurile faza 29 (model, amanare) mapate"
 
   say "admin 4/4. Cheile API (create doar daca lipsesc din soc.env; scoped, fara delete/manage)"
   ensure_key soc-learning-writer ES_LEARNING_WRITER_API_KEY '{"learn": {"indices": [

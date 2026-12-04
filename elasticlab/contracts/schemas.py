@@ -130,6 +130,9 @@ class EscalationReason(str, Enum):
     BUCKET_LABELED_INVESTIGATE = "bucket_labeled_investigate"   # grupul are consens uman investigate
     MODEL_INVESTIGATE_LIKELY = "model_investigate_likely"       # sursa de decizie: investigate probabil
     CONTROL_SAMPLE = "control_sample"                 # esantion de control: ar fi fost inchis, merge la om
+    # Faza 29 (llm-fiabil): verdictul l-a dat modelul LOCAL DE REZERVA (principalul cazut). Rezerva nu
+    # a trecut portile masurate pe principal, deci nu inchide (FALLBACK_MAY_CLOSE=off): la om.
+    MODEL_FALLBACK = "model_fallback"
 
 
 class FailureKind(str, Enum):
@@ -138,6 +141,10 @@ class FailureKind(str, Enum):
     MODEL_UNAVAILABLE = "model_unavailable"   # verificarea de sanatate a picat
     CASE_TIMEOUT = "case_timeout"             # plafonul de timp per caz depasit
     PROCESSING_ERROR = "processing_error"     # orice alta exceptie in graf
+    # Faza 29: amanat pentru bugetul de timp al ciclului si ajuns la termenul severitatii fara sa
+    # fie judecat (modelul era sus, coada prea lunga). Amanarea pe model cazut foloseste tot
+    # MODEL_UNAVAILABLE, exact ca inainte.
+    DEFER_EXPIRED = "defer_expired"
 
 
 class EvidenceRef(BaseModel):
@@ -367,7 +374,10 @@ class AuditRecord(BaseModel):
     failure: FailureKind | None = None
     # Pentru un caz escaladat de Tier 1: a ajuns la Tier 2 sau a ramas doar la om
     # pentru ca bugetul de Tier 2 pe ciclu era epuizat. None = nu se aplica.
-    tier2: Literal["investigated", "skipped_budget"] | None = None
+    # Faza 29: "queued" = trimis la Tier 2 (auditul Tier 1); "investigated" il poarta acum auditul
+    # Tier 2 insusi, scris DUPA investigatie (inainte Tier 1 scria "investigated" inainte ca Tier 2
+    # sa inceapa: un SIGTERM la mijloc lasa auditul sa spuna ca a investigat).
+    tier2: Literal["investigated", "skipped_budget", "queued"] | None = None
     narrative: str
     hypotheses_considered: list[str] = Field(default_factory=list)
     queries_run: list[str] = Field(default_factory=list)

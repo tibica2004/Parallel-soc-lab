@@ -16,7 +16,9 @@ Environment=PYTHONUNBUFFERED=1
 # la Tier 2 (shadow). Rulat des (vezi timer), ca sa prinda enumerarea sub SLA-ul de
 # 20 min - calea tier3 orara e prea lenta pentru asta. SHADOW_MODE fortat; nimic pe hosturi.
 # Doar corelatiile NOI pleaca la Tier 2 (dedup pe soc-hunts), deci rularea deasa e ieftina.
-ExecStart=-/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once --expunere --scrie --iesire data/tier3
+# Faza 29 (llm-fiabil): fara `-` in fata comenzii. Inainte esecul era ascuns (unitatea nu putea
+# ajunge "failed"): acum OnFailure anunta, iar soc-absence o urmareste (unit_stale, prag 60 min).
+ExecStart=/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once --expunere --scrie --iesire data/tier3
 TimeoutStartSec=15min
 Nice=5
 # Intarire comuna: sistem de fisiere read-only in afara de ReadWritePaths, fara privilegii noi.

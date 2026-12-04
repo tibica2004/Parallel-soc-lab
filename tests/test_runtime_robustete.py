@@ -92,6 +92,10 @@ class Loop:
         m.setattr(orchestrator, "window_end", lambda: self.until)
         m.setattr(orchestrator, "save_cursor", self.cursors.append)
         m.setattr(orchestrator, "save_seen", lambda entries: self.seen_saves.append(list(entries)))
+        # faza 29: coada de amanare, langa cheile vazute (aceeasi stare falsa)
+        self.deferred_saves: list = []
+        m.setattr(orchestrator, "load_deferred", lambda: [])
+        m.setattr(orchestrator, "save_deferred", self.deferred_saves.append)
         m.setattr(orchestrator, "fetch_alerts_between", lambda s, u, limit: list(alerts))
         m.setattr(orchestrator, "_metrics_snapshot", lambda: None)
         m.setattr(orchestrator, "_integrity_watch", lambda now: None)

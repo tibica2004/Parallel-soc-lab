@@ -536,7 +536,8 @@ def test_interfata_de_etichetare_e_printre_serviciile_urmarite(monkeypatch):
 
 def test_parse_timer_units():
     assert A.parse_timer_units(A.TIMER_UNITS_DEFAULT) == [("soc-tier3", 180), ("soc-learn", 180),
-                                                          ("soc-learn-guard", 20), ("soc-learn-gold", 1560)]
+                                                          ("soc-learn-guard", 20), ("soc-learn-gold", 1560),
+                                                          ("soc-exposure", 60)]      # faza 29
     assert A.parse_timer_units("") == [] and A.parse_timer_units(" , ") == []
     # intrarile gresite sunt sarite, cele bune raman (numele nu ajunge niciodata intr-un shell)
     assert A.parse_timer_units("soc-x:10, rau:5, soc-y, soc-z:abc, soc-w:0, soc-a;rm:5, ../x:1,soc-b:7") == \
@@ -672,7 +673,8 @@ def test_sirul_de_cicluri_esuate_e_critic(izolat):
     doc = inc.indexed[0][1]
     assert doc["severity"] == "critical" and "TimeoutError" in doc["detail"] and "detalii interne" not in doc["detail"]
     q = es.calls[0]
-    assert q["source"] == ["@timestamp", "error", "consecutive_failures"] and q["size"] == A.CYCLE_ERROR_WINDOW
+    assert q["source"][:3] == ["@timestamp", "error", "consecutive_failures"] and q["size"] == A.CYCLE_ERROR_WINDOW
+    assert set(q["source"][3:]) == {"llm_available", "deferred", "deferred_oldest_min"}    # faza 29
     assert {"term": {"type.keyword": "cycle"}} in q["query"]["bool"]["filter"]
 
 

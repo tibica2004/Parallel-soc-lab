@@ -105,6 +105,12 @@ class CaseTrace:
         self.output_checks: list[dict] = []
         self.output_checked = 0
         self.output_invalid = 0
+        # Faza 29 (llm-fiabil): ce model a raspuns efectiv (principal / rezerva locala) si cat s-a
+        # asteptat la poarta de concurenta. Le scrie core/llm.ResilientLLM.
+        self.models: list[str] = []
+        self.fallback_models: list[str] = []
+        self.fallback = False
+        self.queue_ms = 0
 
     def _add(self, ev: dict) -> None:
         if len(self.events) < MAX_EVENTS:
@@ -157,6 +163,11 @@ class CaseTrace:
                "events": list(self.events), "totals": self.totals()}
         if self.output_checks:
             doc["output_checks"] = list(self.output_checks)
+        if self.models:                      # faza 29: aditiv, doar cand a raspuns un model
+            doc["models_used"] = sorted(set(self.models))[:5]
+            doc["llm_fallback"] = self.fallback
+        if self.queue_ms:
+            doc["llm_queue_ms"] = self.queue_ms
         return doc
 
 
@@ -380,3 +391,23 @@ def record_llm(role: str, tokens: int | None, duration_ms: int, tool_calls: list
     if tr is not None:
         tr._add({"type": "llm", "role": role, "tokens": tokens or 0,
                  "duration_ms": duration_ms, "tool_calls": tool_calls or []})
+
+
+def record_model(model: str, fallback: bool) -> None:
+    """Faza 29: modelul care a raspuns unui apel (principalul rolului sau rezerva locala)."""
+    tr = _current.get()
+    if tr is not None:
+        if len(tr.models) < 50:
+            tr.models.append(str(model)[:128])
+        if fallback and str(model)[:128] not in tr.fallback_models:
+            tr.fallback_models.append(str(model)[:128])
+        tr.fallback = tr.fallback or bool(fallback)
+
+
+def record_queue_wait(ms: int) -> None:
+    """Faza 29: asteptarea la poarta de concurenta spre GPU (nu e timp de model)."""
+    if ms:
+        _observe("llm_queue_ms", int(ms))       # ajunge in type=cycle.llm_observe
+    tr = _current.get()
+    if tr is not None:
+        tr.queue_ms += int(ms or 0)
