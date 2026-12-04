@@ -640,11 +640,13 @@ def test_fiecare_ruta_care_scrie_cere_csrf_si_autentificare(es, tmp_path):
     c = make(es, tmp_path)
     paths = sorted({r.path for r in c.app.routes if getattr(r, "methods", None)
                     and r.methods & {"POST", "PUT", "PATCH", "DELETE"} and not r.path.startswith("/api/")})
-    # faza 29: ruta de aprobare a feedback-ului intra in aceeasi verificare
+    # faza 29: rutele de aprobare a feedback-ului si /waf intra in aceeasi verificare
     assert paths == ["/approvals/{bucket_id}/{vote_id}", "/b/{bucket_id}/label", "/b/{bucket_id}/override",
                      "/buckets/label", "/cases/{case_id}/close",
-                     "/login", "/logout", "/p/{pid}/rollback", "/p/{pid}/train", "/v/{doc_id}/label"]
-    fill = {"bucket_id": B3, "case_id": CASE1, "pid": "executie_web", "doc_id": "doc1", "vote_id": "v" + "0" * 16}
+                     "/login", "/logout", "/p/{pid}/rollback", "/p/{pid}/train", "/v/{doc_id}/label",
+                     "/waf/r/{proposal_id}/{act}"]
+    fill = {"bucket_id": B3, "case_id": CASE1, "pid": "executie_web", "doc_id": "doc1", "vote_id": "v" + "0" * 16,
+            "proposal_id": "w" + "a" * 24, "act": "approve"}
     data = {"label": "attack", "ground_truth": "attack", "reason": "duplicate", "model_hash": "a" * 64,
             "confirm": "da", "bucket_ids": [B3], "decision": "approve"}
     urls = [p.format(**fill) for p in paths if p != "/login"]

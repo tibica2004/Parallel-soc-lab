@@ -26,6 +26,7 @@ Tier 3 deschide si uneste incidente; nu le inchide (principiul 6).
     (--vanatoare fara --tehnica consuma si cererile N-day pending din soc-incidents, pasul 1.7)
     python3 tier3.py --once --expunere                 # expunere WordPress, dry-run (faza 18)
     python3 tier3.py --once --expunere --ore 72 --scrie   # Tier 2 + soc-hunts
+    python3 tier3.py --once --waf [--scrie]            # faza 29: reguli WAF (tier3/waf.py)
 """
 
 from __future__ import annotations
@@ -662,6 +663,9 @@ def main() -> int:
     ap.add_argument("--model-istoric", metavar="PIPELINE", help="istoricul modelelor unui pipeline")
     ap.add_argument("--model-revenire", nargs=2, metavar=("PIPELINE", "HASH"),
                     help="revenire la un model anterior (care a mai fost activ)")
+    # faza 29 (waf-generare): reguli WAF propuse + ciclul lor (tier3/waf.py); fara --scrie: dry-run.
+    ap.add_argument("--waf", action="store_true",
+                    help="reguli WAF: lovituri, ciclul de viata, propuneri noi (soc-waf-rules)")
     args = ap.parse_args()
     if not args.once:
         print("Deocamdata doar --once; timerul systemd vine dupa aprobare.")
@@ -679,6 +683,14 @@ def main() -> int:
         path = out_dir / f"{prefix}-{datetime.now():%Y-%m-%d-%H%M}.json"
         path.write_text(json.dumps(obj, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
         print(f"\nSalvat: {path.relative_to(ROOT)}")
+
+    # faza 29 (waf-generare): esecul oricarei parti -> iesire 1 (soc-tier3 il vede ca pas esuat).
+    if args.waf:
+        from elasticlab.tier3 import waf as WAF
+        rep = WAF.run(write=args.scrie, hours=args.ore)
+        WAF.print_report(rep)
+        save("waf", rep.as_dict())
+        return 1 if rep.errors else 0
 
     if args.invatare or args.invatare_garda or args.regresie_aur or args.model_istoric or args.model_revenire:
         from elasticlab.tier3 import learning as L

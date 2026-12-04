@@ -352,3 +352,74 @@ def review_bucket_vote(es, bucket_id: str, vote_id: str, review: dict, *,
 
     doc = _rmw(es, bucket_id, change, refresh)
     return (doc if out["result"] == "ok" else None), out["result"]
+
+# ---------------- faza 29 (waf-generare): regulile WAF (soc-waf-rules) ----------------
+# Un document per regula (_id = proposal_id) + un contor al id-urilor (_id = WAF_COUNTER_ID).
+# Scrieri DOAR conditionate, ca la soc-cases: create pentru documente noi, if_seq_no/if_primary_term
+# pentru schimbari (omul care aproba si Tier 3 care masoara nu isi sterg unul altuia scrierea).
+# Cheia: ES_WAF_WRITER_API_KEY (pasul admin; scris in docs/pasi/pas-29-waf-generare.md).
+WAF_RULES_IDX = "soc-waf-rules"
+WAF_COUNTER_ID = "rule-id-counter"
+WAF_METRICS_IDX = "soc-metrics"
+# Ultimul id pe care il da alocarea: 9299989 e canarul testului de livrare, 9299990..9299999 sunt ale
+# tintei (preambulul never_block, senzorul). = tier3/waf_render.RULE_ID_ALLOC_MAX.
+WAF_RULE_ID_ALLOC_MAX = 9_299_988
+
+
+def waf_client():
+    key = os.environ.get("ES_WAF_WRITER_API_KEY") or ""
+    if not key or key.startswith("CHANGE_ME"):
+        return None
+    return _client("ES_WAF_WRITER_API_KEY")
+
+
+def create_waf_rule(es, proposal_id: str, doc: dict, *, refresh: str | None = None) -> None:
+    """Regula noua: doar ca document NOU (op_type=create). Acelasi proposal_id de doua ori = ConflictError."""
+    kw: dict = {"refresh": refresh} if refresh else {}
+    es.index(index=WAF_RULES_IDX, id=proposal_id, document=doc, op_type="create", **kw)
+
+
+def update_waf_rule(es, proposal_id: str, doc: dict, *, seq_no: int, primary_term: int,
+                    refresh: str | None = None) -> None:
+    """Schimbarea unei reguli citite: scrie doar daca nimeni n-a schimbat-o intre timp
+    (altfel ConflictError, pe care apelantul o reia pe documentul proaspat sau o arata omului)."""
+    kw: dict = {"refresh": refresh} if refresh else {}
+    es.index(index=WAF_RULES_IDX, id=proposal_id, document=doc, if_seq_no=seq_no,
+             if_primary_term=primary_term, **kw)
+
+
+def allocate_waf_rule_id(es, floor: int, *, now: datetime) -> int:
+    """Urmatorul id de regula, MONOTON si niciodata refolosit: max(contor, floor) + 1, scris
+    conditionat in documentul contor (doua alocari simultane nu pot primi acelasi id). `floor` =
+    cel mai mare rule_id din index (store/waf_rules.max_rule_id), deci un contor pierdut nu
+    reintroduce id-uri deja date (regulile expirate/respinse raman in index)."""
+    from elasticsearch import ConflictError, NotFoundError
+
+    from elasticlab.contracts.waf import WAF_RULE_ID_MIN
+    for attempt in range(RMW_RETRIES):
+        if attempt:
+            time.sleep(RMW_BACKOFF_S * attempt * (0.5 + random.random()))
+        try:
+            got = es.get(index=WAF_RULES_IDX, id=WAF_COUNTER_ID)
+            cur, seq = int(got["_source"].get("last_id") or 0), (got["_seq_no"], got["_primary_term"])
+        except NotFoundError:
+            cur, seq = 0, None
+        nxt = max(cur, int(floor), WAF_RULE_ID_MIN - 1) + 1
+        if nxt > WAF_RULE_ID_ALLOC_MAX:
+            raise RuntimeError("intervalul de id-uri WAF s-a epuizat")
+        doc = {"kind": "counter", "last_id": nxt, "updated_at": as_utc(now).isoformat()}
+        try:
+            if seq is None:
+                es.index(index=WAF_RULES_IDX, id=WAF_COUNTER_ID, document=doc, op_type="create")
+            else:
+                es.index(index=WAF_RULES_IDX, id=WAF_COUNTER_ID, document=doc,
+                         if_seq_no=seq[0], if_primary_term=seq[1])
+            return nxt
+        except ConflictError:
+            continue
+    raise RuntimeError("contorul id-urilor WAF: prea multe conflicte de scriere")
+
+
+def index_waf_metrics(es, doc: dict) -> None:
+    """Rezumatul unei rulari WAF (type=waf_cycle) in soc-metrics."""
+    es.index(index=WAF_METRICS_IDX, document=doc)

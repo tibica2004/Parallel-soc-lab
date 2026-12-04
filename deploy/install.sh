@@ -325,6 +325,26 @@ step_admin() {
       "src_ip": {"type": "ip"}, "phase": {"type": "keyword"},
       "http_status": {"type": "integer"}, "duration_ms": {"type": "integer"},
       "error": {"type": "text"}, "source": {"type": "keyword"}}}}'
+  # faza 29 (waf-generare): regulile WAF propuse de Tier 3 (un document per regula + contorul
+  # id-urilor). Scrise doar de store/writer.py, conditionat (create / if_seq_no).
+  ensure_index soc-waf-rules '{
+    "settings": {"number_of_replicas": 0},
+    "mappings": {"dynamic": false, "properties": {
+      "kind": {"type": "keyword"}, "schema_version": {"type": "integer"},
+      "proposal_id": {"type": "keyword"}, "rule_id": {"type": "integer"}, "last_id": {"type": "integer"},
+      "target": {"type": "keyword"}, "template": {"type": "keyword"}, "state": {"type": "keyword"},
+      "dedup_key": {"type": "keyword"}, "approved_by": {"type": "keyword"},
+      "created_at": {"type": "date"}, "updated_at": {"type": "date"}, "expires_at": {"type": "date"},
+      "approved_at": {"type": "date"}, "shadow_since": {"type": "date"}, "enforce_since": {"type": "date"},
+      "benign_hits_shadow": {"type": "integer"}, "attack_hits_shadow": {"type": "integer"},
+      "unknown_hits_shadow": {"type": "integer"}, "rule_sha256": {"type": "keyword"},
+      "rule_text": {"type": "text", "index": false},
+      "params": {"properties": {"src_ip": {"type": "keyword"}, "path": {"type": "keyword"},
+        "arg": {"type": "keyword"}, "user_agent_token": {"type": "keyword"}, "limit_per_min": {"type": "integer"}}},
+      "evidence": {"properties": {"verdict_ids": {"type": "keyword"}, "incident_ids": {"type": "keyword"},
+        "attack_techniques": {"type": "keyword"}, "hits_observed": {"type": "integer"}}},
+      "history": {"type": "object", "enabled": false}, "meta": {"type": "object", "enabled": false}
+    }}}'
 
   say "admin 3/4. Campurile noi din indicii existenti (doar adaugare)"
   # verdicts-history: campul `cascade` (scris doar cu T1_CASCADE != off) si bucket_id. Trebuie puse
@@ -395,6 +415,13 @@ step_admin() {
   # cand gazda e refacuta.
   ensure_key soc-benign-writer ES_BENIGN_WRITER_API_KEY \
     '{"w": {"indices": [{"names": ["benign-ground-truth"], "privileges": ["create_doc"]}]}}'
+  # faza 29 (waf-generare): Tier 3 (--waf) si label_ui (/waf). Scrie DOAR soc-waf-rules (conditionat)
+  # si adauga in soc-audit / soc-metrics; citeste dovezile, loviturile si etichetele.
+  ensure_key soc-waf-writer ES_WAF_WRITER_API_KEY '{"waf": {"indices": [
+      {"names": ["soc-waf-rules"], "privileges": ["read", "create_doc", "index", "view_index_metadata"]},
+      {"names": ["soc-audit", "soc-metrics"], "privileges": ["create_doc"]},
+      {"names": ["verdicts-history", "soc-incidents", "soc-buckets", "benign-ground-truth",
+                 ".alerts-security.alerts-*", "logs-apache.error-*"], "privileges": ["read"]}]}}'
   # Doar citirea starii clusterului si a snapshot-urilor (absence_check, readiness).
   ensure_key soc-monitor ES_MONITOR_API_KEY \
     '{"m": {"cluster": ["monitor", "monitor_snapshot", "read_slm"], "indices": []}}'
