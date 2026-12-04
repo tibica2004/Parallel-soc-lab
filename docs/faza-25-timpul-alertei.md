@@ -49,7 +49,7 @@ prelucrarii, ca o alerta prelucrata cu intarziere (cozi, faza 29) sa primeasca a
 | `tier2/elastic_tools.py:595` `pair_event_refs` | referintele perechii din sweep (doar in verdict, nu la model) | da | ancorat pe momentul finding-ului |
 | `tier2/elastic_tools.py:792` `run_full_sweep` | momentul finding-urilor | e chiar ancora | pune `observed_at` = momentul sweep-ului |
 | `tier2/elastic_tools.py:250-770` `sweep_*`, `_windows` | ce e nou in ultima ora fata de 30 de zile | nu: sweep-ul programat defineste finding-ul | neschimbat |
-| `tier2/elastic_tools.py:202` `lookup_past_verdicts` | verdicte pe 30 de zile | nu se cheama (`build_context_pack` nu are apelanti) | neschimbat; cod mort pentru faza 33 |
+| `tier2/elastic_tools.py:202` `lookup_past_verdicts` | verdicte pe 30 de zile | nu se cheama (`build_context_pack` nu are apelanti) | sters in faza 30 (cod mort), cu `build_context_pack` si `ContextPack` |
 | `core/maintenance.py:169, 180` | fereastra la un moment dat | functii pure, primesc momentul | neschimbat |
 | `core/maintenance.py:128` `expired(now)` | raport de ferestre expirate | timp real (operare) | neschimbat |
 | `core/degraded.py:35-36, 124` | timeout pe caz (90 s / 600 s) | timp real (plan, pasul 3) | neschimbat |

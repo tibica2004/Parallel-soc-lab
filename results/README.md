@@ -16,7 +16,7 @@ Portile NU se pot reface acum: genereaza atacuri reale pe web-prod, sters pe 202
 | `gate-scenarios*-2026-11-0*.json` | aceleasi porti ca document (`eval/gate_metrics.py`): TP/FN/TN/FP, commit, prompt_set | `docs/plann.md` A5 |
 | `poarta3-{fast,dev,val,0day}-2026-11-02-0706.txt` | poarta pasului 3, cu singura rulare a scenariului 0-day (1/1) | `docs/pasi/stare.md` |
 | `prompt-injection-2026-11-02-1147.json` | suita de injectie: 48 de cazuri, 42/42 identice, 40/40 malitioase pastrate | `docs/pasi/stare.md` |
-| `ablatie-2026-10-13-0245.txt`, `ablatie-alerte-2026-10-13-0539.json`, `ablatie-reluare-faza14-2026-10-19-1527.txt` | studiul de ablatie A-D al Tier 1 (rularea, alertele salvate pentru `ablation.py --alerte`, reluarea pe qwen3:14b) | `docs/faze.md` |
+| `ablatie-2026-10-13-0245.txt`, `ablatie-alerte-2026-10-13-0539.json`, `ablatie-reluare-faza14-2026-10-19-1527.txt` | studiul de ablatie A-D al Tier 1 (rularea, alertele salvate pentru `python -m elasticlab.eval.ablation --alerte`, reluarea pe qwen3:14b) | `docs/faze.md` |
 | `ab-faza7-2026-10-12-0347.txt` | rata de acord intre investigatorii A si B | `experiments/ab_agreement.py`, `docs/faze.md` |
 | `fast-redsage-2026-10-05-*.txt`, `fast-qwen-2026-10-05-0424.txt` | comparatia RedSage 8B / Qwen3 14B pe calea rapida | `docs/pasi/stare.md` |
 | `dev-faza1-2026-10-09-0534.txt`, `fast-faza1-2026-10-09-0534.txt` | referinta de la inceputul fazelor | `docs/faze.md` |
