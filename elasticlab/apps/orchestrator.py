@@ -74,6 +74,10 @@ from elasticlab.contracts.schemas import EscalationReason
 from elasticlab.core.policy import decide, shadow_mode
 from elasticlab.store.state import (StateConfigError, load_cursor, load_seen, save_cursor, save_seen,
                                      window_end)
+# faza 29 (llm-fiabil): amanarea, rezerva locala, scrierile conditionate in soc-state
+from elasticlab.core import deferral, envcfg
+from elasticlab.core import llm as llm_core
+from elasticlab.store.state import StateConflict, load_deferred, save_deferred
 from elasticlab.store import esread, writer
 from elasticlab.bus.factory import make_bus
 from elasticlab.contracts.messages import AlertRef, CazDeInvestigat, DecizieCascada, RezumatTier2
@@ -327,11 +331,13 @@ PROMPT_SET: str | None = None     # calculat lenes la primul verdict (importuril
 
 def persist(verdict, narrative: str, decision, started, finished, extra: dict | None = None,
             escalation: EscalationDecision | None = None, failure=None, tier2=None,
-            plan=None, action_result: str | None = None) -> None:
+            plan=None, action_result: str | None = None, doc_key: str | None = None) -> None:
     """Scrie verdictul in istoric si o inregistrare de audit. ground_truth ramane
     GOL — doar omul il completeaza. Fara cheie de writer (dry-run), nu scrie nimic.
     `escalation` = decizia Tier 1 -> Tier 2 (None pe calea lenta).
-    `failure` = FailureKind cand verdictul e scris de cod, fara model."""
+    `failure` = FailureKind cand verdictul e scris de cod, fara model.
+    `doc_key` (faza 29) = identitatea cazului: verdictul si auditul primesc acelasi _id determinist,
+    deci reluarea unui caz al carui audit a cazut nu mai lasa un verdict in plus."""
     if WRITER is None:
         return
     global PROMPT_SET
@@ -349,7 +355,10 @@ def persist(verdict, narrative: str, decision, started, finished, extra: dict | 
         # Faza 24: decizia cascadei (doar cu T1_CASCADE != off). NU e eticheta: ground_truth ramane gol.
         vdoc["cascade"] = extra["cascade"]
         vdoc["bucket_id"] = extra["cascade"].get("bucket_id")
-    writer.index_verdict(WRITER, vdoc)
+    for k, val in ((extra or {}).get("llm_meta") or {}).items():
+        vdoc[k] = val                        # faza 29: llm_fallback, models_used, deferred_*
+    doc_id = (hashlib.sha256(doc_key.encode()).hexdigest()[:40]) if doc_key else None
+    writer.index_verdict(WRITER, vdoc, doc_id=doc_id)
 
     audit = AuditRecord(
         investigation_id=verdict.investigation_id, chain_id=verdict.chain_id,
@@ -367,7 +376,7 @@ def persist(verdict, narrative: str, decision, started, finished, extra: dict | 
     )
     adoc = audit.model_dump(mode="json")
     adoc["@timestamp"] = finished.isoformat()
-    writer.index_audit(WRITER, adoc)
+    writer.index_audit(WRITER, adoc, doc_id=doc_id)
 
     # plann.md A1/A2: cazul (soc-cases) = vederea de lucru a omului; esecul lui nu atinge auditul.
     try:
@@ -480,7 +489,7 @@ def _checkpoint_seen(seen: BoundedSeen) -> None:
 # daca nici acela nu se poate scrie cazul e abandonat, si numai dupa ce omul a fost paginat cu
 # adevarat (ori dupa RECORD_HARD_CAP incercari, ca un webhook cazut sa nu tina cursorul pe loc la
 # nesfarsit).
-RECORD_MAX_RETRIES = int(os.environ.get("RECORD_MAX_RETRIES", "3"))
+RECORD_MAX_RETRIES = envcfg.env_int("RECORD_MAX_RETRIES", 3, 1, 1000)      # faza 29: fara exceptie la import
 RECORD_HARD_CAP_FACTOR = 4      # plafonul dur = RECORD_MAX_RETRIES x atat
 _RECORD_RETRIES: collections.OrderedDict[str, int] = collections.OrderedDict()
 _RECORD_RETRIES_MAX = 1000
@@ -512,7 +521,16 @@ def _record_failed(stats: dict | None, key: str, members: list[dict], entity: st
     stats.setdefault("_record_failed", []).append((key, first, entity, members))
 
 
-def _record_fallback(entity: str, members: list[dict]) -> bool:
+def case_doc_key(key: str, members: list[dict]) -> str:
+    """Faza 29: identitatea DETERMINISTA a verdictului Tier 1 al unui caz: cheia de deduplicare +
+    prima alerta a cazului (index/_id). Aceeasi la reluare (aceleasi alerte), diferita pentru o
+    reaparitie a aceleiasi chei peste 24 h (alte alerte). Pur."""
+    refs = sorted(f"{(m.get('_soc_ref') or {}).get('index')}/{(m.get('_soc_ref') or {}).get('id')}"
+                  for m in members if (m.get("_soc_ref") or {}).get("id"))
+    return f"t1|{key}|{refs[0] if refs else ''}"
+
+
+def _record_fallback(entity: str, members: list[dict], key: str | None = None) -> bool:
     """Verdictul MINIM al unui caz care nu s-a putut inregistra: scris de cod, undetermined +
     escalate_human, cu referintele alertelor si motivele critice (momeala, senzor) recalculate din
     alerta. Fara naratiunea modelului, fara cascada, fara plan: cat mai putin din ce ar fi putut
@@ -530,7 +548,8 @@ def _record_fallback(entity: str, members: list[dict]) -> bool:
                 FALLBACK_NARRATIVE, datetime.now(timezone.utc),
                 {"rule_name": rule if isinstance(rule, str) else None},
                 escalation=esc, failure=degraded.FailureKind.PROCESSING_ERROR,
-                refs=[alert_ref(x) for x in members[:CASE_MAX_REFS]], tier2="skipped_budget")
+                refs=[alert_ref(x) for x in members[:CASE_MAX_REFS]], tier2="skipped_budget",
+                doc_key=case_doc_key(key, members) if key else None)
         return True
     except Exception as e:  # noqa: BLE001 — plasa de siguranta: daca nici ea nu merge, ramane pagina
         print(f"  [verdictul minim nu s-a putut scrie] {entity[:300]}: {_err(e)}", flush=True)
@@ -563,7 +582,7 @@ def cursor_hold(target: datetime, stats: dict, seen: BoundedSeen) -> datetime:
             _RECORD_RETRIES.popitem(last=False)
         if first is None or n >= RECORD_MAX_RETRIES:
             waiting = systemic and first is not None      # fara verdict minim scris, cazul asteapta
-            if members and not (waiting and probe_failed) and _record_fallback(entity, members):
+            if members and not (waiting and probe_failed) and _record_fallback(entity, members, key):
                 _RECORD_RETRIES.pop(key, None)
                 seen.add(key)
                 wrote += 1
@@ -620,7 +639,8 @@ def cursor_hold(target: datetime, stats: dict, seen: BoundedSeen) -> datetime:
 
 
 def _record(kind: str, entity: str, v, narrative: str, t0, extra=None, escalation=None,
-            failure=None, trace=None, refs=(), chain_id=None, tier2=None, trace_meta=None):
+            failure=None, trace=None, refs=(), chain_id=None, tier2=None, trace_meta=None,
+            doc_key: str | None = None):
     """Lant + dovezi + politica + afisare + audit + urma, comun tuturor cazurilor
     (cu sau fara model)."""
     v = with_chain(v, chain_id)
@@ -635,7 +655,8 @@ def _record(kind: str, entity: str, v, narrative: str, t0, extra=None, escalatio
     if plan is not None or (result or "").startswith("dry-run"):
         print(f"    executor: {result}", flush=True)
     persist(v, narrative, d, t0, datetime.now(timezone.utc), {**(extra or {}), "origin": kind},
-            escalation=escalation, failure=failure, tier2=tier2, plan=plan, action_result=result)
+            escalation=escalation, failure=failure, tier2=tier2, plan=plan, action_result=result,
+            doc_key=doc_key)
     if trace is not None:
         # `classification` / `model_id` in urma (aditiv): metrics.py numara din soc-traces verdictele
         # benign inchise fara nicio regasire reusita, fara sa mai uneasca doua indexuri.
@@ -660,6 +681,80 @@ def _support_meta(out: dict, trace) -> dict:
         return {}
 
 
+# ---------------- faza 29 (llm-fiabil): rezerva locala, amanare ----------------
+
+def llm_meta(tr) -> dict:
+    """Ce model a dat verdictul (aditiv in verdicts-history): doar cand un model a raspuns."""
+    models = list(getattr(tr, "models", None) or [])
+    if not models:
+        return {}
+    return {"llm_fallback": bool(getattr(tr, "fallback", False)), "models_used": sorted(set(models))[:5]}
+
+
+def fallback_gate(v, esc, tr, *, hunt: bool = False):
+    """Verdictul dat (macar partial) de modelul LOCAL DE REZERVA. Decide CODUL:
+      - model_id = numele rezervei (nu al principalului), ca verdictul sa spuna cine l-a dat;
+      - FALLBACK_MAY_CLOSE=off (implicit): rezerva nu inchide. Tier 1: cazul escaladeaza cu motivul
+        `model_fallback` (la Tier 2 / om). Tier 2: actiunea propusa devine escalate_human (rezerva
+        nu propune actiuni; poate doar sustine cazul cu naratiunea si dovezile ei).
+    Fara rezerva folosita: verdictul si escaladarea raman neatinse. Intoarce (v, esc, folosita)."""
+    if tr is None or not getattr(tr, "fallback", False):
+        return v, esc, False
+    from elasticlab.contracts.schemas import ActionType, Verdict
+    upd = {"model_id": (getattr(tr, "fallback_models", None) or ["fallback"])[0][:128]}
+    if not llm_core.fallback_may_close():
+        if hunt and v.proposed_action is not ActionType.ESCALATE_HUMAN:
+            upd.update(proposed_action=ActionType.ESCALATE_HUMAN, action_target=None)
+        if esc is not None and EscalationReason.MODEL_FALLBACK not in esc.reasons:
+            esc = EscalationDecision(escalate=True, reasons=[*esc.reasons, EscalationReason.MODEL_FALLBACK])
+    v = Verdict.model_validate({**v.model_dump(), **upd})
+    return v, esc, True
+
+
+def never_defer(a: dict) -> bool:
+    """Clasele care NU asteapta modelul (escaladeaza pe loc, ca inainte): alerta critical sau
+    momeala (degraded.is_severe), senzor, regula comportamentala, detectie nativa. Decis de cod,
+    din alerta. Podelele din fast_path (contul serviciului web etc.) cer fapte calculate cu
+    interogari: nu se stiu fara pasul de model, deci nu sunt aici."""
+    from elasticlab.tier1 import defend_native
+    try:
+        return bool(degraded.is_severe(a) or honeytokens.escalation_reason(a) is not None
+                    or sensor_rules.is_sensor_alert(a) or behavioral_rules.is_behavioral(a)
+                    or defend_native.is_native(a))
+    except Exception:  # noqa: BLE001 — predicat stricat = prudent: nu se amana
+        return True
+
+
+def defer_case(deferq, stats: dict | None, key: str, members: list[dict], why: str, entity: str) -> bool:
+    """Pune cazul in coada de amanare. False = nu se poate amana (termen deja trecut, fara
+    referinte): apelantul il escaladeaza pe loc, ca inainte."""
+    from elasticlab.store import cases as _cases
+    a = members[0] if members else {}
+    ts = [t for t in (_ts(_g(m, "@timestamp")) for m in members) if t]
+    now = datetime.now(timezone.utc)
+    first = min(ts) if ts else now
+    sev = (_g(a, "kibana.alert.severity") or "")
+    sla = _cases.sla_minutes()
+    if now >= deferral.deadline_for(first, sev, sla) and key not in deferq:
+        return False
+    try:
+        e = deferq.put(key, refs=[m.get("_soc_ref") or {} for m in members], severity=sev,
+                       first_ts=first, now=now, why=why, host=_g(a, "host.name"),
+                       rule=_g(a, "kibana.alert.rule.name"), alert_count=len(members), sla_min=sla)
+    except (ValueError, TypeError) as err:
+        print(f"  [amanare imposibila, escaladat pe loc] {entity[:300]}: {_err(err)}", flush=True)
+        return False
+    if now >= e.deadline:                 # reamanat dupa termen: nu mai asteapta
+        deferq.remove(key)
+        return False
+    if stats is not None:
+        stats.setdefault("_deferred_keys", set()).add(key)
+        stats[f"deferred_new_{why}"] = stats.get(f"deferred_new_{why}", 0) + 1
+    print(f"  [AMANAT: {'model cazut' if why == 'model_down' else 'bugetul ciclului'}; termen "
+          f"{e.deadline.strftime('%H:%M')}, incercarea {e.attempts}] {entity[:300]}", flush=True)
+    return True
+
+
 class HuntRunner:
     """Calea lenta, comuna sweep-ului si Tier 2: graful construit o singura data,
     sanatatea modelului verificata la primul caz si din nou la prima eroare.
@@ -670,11 +765,13 @@ class HuntRunner:
         self.model_ok = model_ok      # None = inca neverificat
 
     def run(self, inp: dict, kind: str, entity: str, host: str | None, refs=(),
-            chain_id: str | None = None, bucket_id: str | None = None):
+            chain_id: str | None = None, bucket_id: str | None = None, tier2: str | None = None):
         """Investigheaza si inregistreaza. Intoarce FailureKind sau None (succes).
         `bucket_id` (faza 24): rezumatul investigatiei ajunge in pagina grupului (`tier2.rezumat`)."""
         if self.model_ok is None:
             self.model_ok = degraded.llm_healthy("hunt")
+        # faza 29: auditul Tier 2 poarta tier2="investigated", scris DUPA investigatie (Tier 1: "queued")
+        tier2 = tier2 or ("investigated" if kind == "TIER2" else None)
         t0 = datetime.now(timezone.utc)
         failure = None
         with tracing.case() as tr:
@@ -698,11 +795,16 @@ class HuntRunner:
             if failure is not None:
                 _record(kind, entity, degraded.no_model_verdict(host, "hunt"),
                         degraded.NARRATIVE[failure], t0, failure=failure, trace=tr,
-                        refs=refs, chain_id=chain_id)
+                        refs=refs, chain_id=chain_id, tier2=tier2)
             else:
-                v = _record(kind, entity, out["verdict"], out.get("narrative", ""), t0,
-                            {"hypotheses": out.get("hypotheses", []), "queries_run": out.get("queries_run", [])},
-                            trace=tr, refs=refs, chain_id=chain_id, trace_meta=_support_meta(out, tr))
+                # faza 29: verdictul dat de rezerva locala nu propune actiuni (FALLBACK_MAY_CLOSE=off)
+                hv, _, _ = fallback_gate(out["verdict"], None, tr, hunt=True)
+                meta = llm_meta(tr)
+                v = _record(kind, entity, hv, out.get("narrative", ""), t0,
+                            {"hypotheses": out.get("hypotheses", []), "queries_run": out.get("queries_run", []),
+                             **({"llm_meta": meta} if meta else {})},
+                            trace=tr, refs=refs, chain_id=chain_id, trace_meta=_support_meta(out, tr),
+                            tier2=tier2)
                 if bucket_id:
                     BUS.publish("tier2.rezumat", RezumatTier2(
                         bucket_id=bucket_id, chain_id=v.chain_id, summary=(out.get("narrative") or "")[:2000],
@@ -820,7 +922,7 @@ def intake_cycle(since, until, seen, cap: int, flood: FloodTracker, *, max_alert
                       truncated=truncated, pages=pages)
 
 
-INTEGRITY_MAX_AGE_MIN = float(os.environ.get("INTEGRITY_MAX_AGE_MIN", "5"))
+INTEGRITY_MAX_AGE_MIN = envcfg.env_float("INTEGRITY_MAX_AGE_MIN", 5.0, 0.1, 1440)
 _integrity_warned = False
 
 
@@ -855,6 +957,175 @@ def _integrity_watch(now: datetime) -> None:
             _integrity_warned = True
 
 
+# ---------------- faza 29 (llm-fiabil): coada de amanare in ciclu ----------------
+
+_DEFER: dict = {"q": None}           # coada de amanare a serviciului (incarcata la pornire)
+
+
+def _fetch_by_refs(refs) -> list[dict]:
+    """Alertele unui caz amanat, dupa _id, prin ACEEASI cale de citire ca fetch_alerts_between
+    (cheia de citire are drept pe sablonul .alerts-security.alerts-*, nu pe indicii din spate)."""
+    ids = [r.id for r in refs][:CASE_MAX_REFS]
+    if not ids:
+        return []
+    r = ES.search(index=ALERTS_IDX, size=len(ids), query={"ids": {"values": ids}})
+    return [{**h["_source"], "_soc_ref": {"index": h["_index"], "id": h["_id"]}}
+            for h in r["hits"]["hits"]]
+
+
+def _escalate_deferred(e, members: list[dict], failure, stats: dict | None) -> bool:
+    """Cazul amanat ajuns la termen (sau care nu mai incape in coada): verdictul scris de cod,
+    undetermined + escalate_human, EXACT ca inainte de amanare (principiul 8). True = scris."""
+    esc = degraded.failure_escalation()
+    for a in members[:1]:
+        ht = honeytokens.escalation_reason(a)
+        for flag, reason in ((ht is not None, ht), (sensor_rules.is_sensor_alert(a), EscalationReason.SENSOR_DETECTION)):
+            if flag and reason not in esc.reasons:
+                esc = EscalationDecision(escalate=True, reasons=[*esc.reasons, reason])
+    entity = f"{e.host} · {e.rule}" + (f" ({e.alert_count} alerte)" if e.alert_count > 1 else "")
+    meta = {"deferred_s": int((datetime.now(timezone.utc) - e.since).total_seconds()),
+            "deferred_why": e.why, "deferred_attempts": e.attempts, "deferred_expired": True}
+    try:
+        _record("RAPID", entity, degraded.no_model_verdict(e.host, "fast"), degraded.NARRATIVE[failure],
+                datetime.now(timezone.utc), {"rule_name": e.rule, "llm_meta": meta,
+                                             **(case_extra(members) if members else {})},
+                escalation=esc, failure=failure,
+                refs=[alert_ref(x) for x in members[:CASE_MAX_REFS]], tier2="skipped_budget",
+                doc_key=case_doc_key(e.key, members))
+    except Exception as err:  # noqa: BLE001 — ramane in coada; se reia la ciclul urmator
+        _side_error("deferred_escalate")
+        print(f"  [EROARE la escaladarea cazului amanat; ramane in coada] {entity[:300]}: {_err(err)}", flush=True)
+        return False
+    if stats is not None:
+        stats["total"] = stats.get("total", 0) + 1
+        stats["escalated"] = stats.get("escalated", 0) + 1
+        stats["no_model"] = stats.get("no_model", 0) + 1
+        stats["tier2_skipped"] = stats.get("tier2_skipped", 0) + 1
+        fk = f"fail_{failure.value}"
+        stats[fk] = stats.get(fk, 0) + 1
+    print(f"  [AMANAT -> TERMEN atins, escaladat fara model] {entity[:300]}", flush=True)
+    return True
+
+
+def _resume_deferred(q, limit: int, stats: dict) -> tuple[list[dict], set[str]]:
+    """Cazurile din coada de reluat ACUM (modelul raspunde), in ordinea severitate, apoi varsta.
+    Alertele inchise intre timp in Kibana de om ies din coada; cele disparute escaladeaza."""
+    alerts: list[dict] = []
+    keys: set[str] = set()
+    for e in q.ordered()[:max(1, limit)]:
+        degraded.check_stop()
+        try:
+            members = _fetch_by_refs(e.refs)
+        except Exception as err:  # noqa: BLE001 — citirea cade: cazul ramane in coada
+            _side_error("deferred_fetch")
+            print(f"  [coada de amanare] citire esuata: {_err(err)}", flush=True)
+            break
+        live = [m for m in members if _g(m, "kibana.alert.workflow_status") != "closed"]
+        if members and not live:
+            q.remove(e.key)
+            stats["deferred_dropped_closed"] = stats.get("deferred_dropped_closed", 0) + 1
+            print(f"  [AMANAT -> inchis de om in Kibana, scos din coada] {e.host} · {e.rule}", flush=True)
+            continue
+        if not members:
+            if _escalate_deferred(e, [], degraded.FailureKind.MODEL_UNAVAILABLE
+                                  if e.why == "model_down" else degraded.FailureKind.DEFER_EXPIRED, stats):
+                q.remove(e.key)
+            continue
+        alerts.extend(live)
+        keys.add(e.key)
+    return alerts, keys
+
+
+def _expire_deferred(q, stats: dict) -> None:
+    """Termenul atins (sau coada plina): escaladare fara model, ca inainte de amanare."""
+    now = datetime.now(timezone.utc)
+    todo = {e.key: e for e in q.due(now)}
+    for e in q.overflow():
+        todo.setdefault(e.key, e)
+    for e in todo.values():
+        degraded.check_stop()
+        sdnotify.watchdog()
+        try:
+            members = _fetch_by_refs(e.refs)
+        except Exception:  # noqa: BLE001 — fara alerte: referintele se pierd, verdictul tot se scrie
+            members = []
+        failure = (degraded.FailureKind.MODEL_UNAVAILABLE if e.why == "model_down"
+                   else degraded.FailureKind.DEFER_EXPIRED)
+        if _escalate_deferred(e, members, failure, stats):
+            q.remove(e.key)
+            stats["deferred_expired"] = stats.get("deferred_expired", 0) + 1
+
+
+def _judge(alerts: list[dict], seen, stats: dict, args, notified: set[str] | None = None) -> None:
+    """Judecata unui ciclu (comuna celor doua intrari): sanatatea modelului, cazurile reluate din
+    coada de amanare, process_alerts cu bugetul ciclului, apoi termenele cozii."""
+    q = _DEFER["q"]
+    use_q = q is not None and deferral.enabled()
+    fast_ok = degraded.llm_healthy("fast") if (alerts or (q is not None and len(q))) else True
+    stats["llm_available"] = bool(fast_ok)
+    resumed, keys = [], set()
+    if q is not None and len(q) and fast_ok:
+        resumed, keys = _resume_deferred(q, args.limit, stats)
+        if keys:
+            print(f"  COADA DE AMANARE: {len(keys)} cazuri reluate (modelul raspunde)", flush=True)
+    have = {((a.get("_soc_ref") or {}).get("id")) for a in resumed}
+    batch = resumed + [a for a in alerts if (a.get("_soc_ref") or {}).get("id") not in have or
+                       not (a.get("_soc_ref") or {}).get("id")]
+    budget = deferral.cycle_budget_s()
+    deadline = time.monotonic() + budget if (use_q and budget > 0) else None
+    if q is None:                    # fara coada (rulare fara pozitie): apelul de dinainte
+        process_alerts(batch, seen, stats, model_ok=fast_ok, t2_limit=args.t2_limit,
+                       **({"notified": notified} if notified is not None else {}))
+        return
+    process_alerts(batch, seen, stats, model_ok=fast_ok, t2_limit=args.t2_limit, notified=notified,
+                   deferq=q, allow_defer=use_q, budget_deadline=deadline, resume=keys)
+    if q is not None and len(q):
+        _expire_deferred(q, stats)
+
+
+def _commit_deferred(seen, stats: dict) -> None:
+    """Coada se scrie INAINTEA cheilor vazute si a cursorului: un caz amanat nu se poate pierde
+    intre ele (daca scrierea cozii cade, cursorul nu se muta si cazul se reciteste)."""
+    q = _DEFER["q"]
+    if q is None:
+        return
+    if q.dirty:
+        save_deferred(q.to_docs())
+        q.dirty = False
+    for k in stats.pop("_deferred_keys", ()) or ():
+        seen.add(k)
+
+
+def llm_cycle_fields(stats: dict, q) -> dict:
+    """Campurile faza 29 din type=cycle (citite de absence_check si readiness): disponibilitatea
+    modelului, starea circuitelor, verdictele date de rezerva, coada de amanare. Nu arunca."""
+    out: dict = {}
+    try:
+        if "llm_available" in stats:
+            out["llm_available"] = bool(stats["llm_available"])
+        out["llm_circuit"] = llm_core.circuit_states()
+        cnt = llm_core.take_counters()
+        if cnt:
+            out["llm_calls_by_endpoint"] = cnt
+        out["fallback_verdicts"] = int(stats.get("fallback_verdicts", 0))
+        new = {w: int(stats.get(f"deferred_new_{w}", 0)) for w in ("model_down", "cycle_budget")}
+        out["deferred_new"] = sum(new.values())
+        out["deferred_resumed"] = int(stats.get("deferred_resumed", 0))
+        out["deferred_expired"] = int(stats.get("deferred_expired", 0))
+        if q is not None:
+            now = datetime.now(timezone.utc)
+            out["deferred"] = len(q)
+            out["deferred_oldest_min"] = q.oldest_age_min(now)
+            out["deferred_by_why"] = q.counts()
+        if out.get("llm_available") is False:
+            out["degraded"] = "model_down"
+        elif new["cycle_budget"]:
+            out["degraded"] = "cycle_budget"
+    except Exception:  # noqa: BLE001 — metricile nu au voie sa strice ciclul
+        _side_error("llm_cycle_fields")
+    return out
+
+
 def _run_legacy(since, until, seen, stats: dict, args, cycle: int, stamp: str) -> list[dict]:
     """Calea de azi (SOC_PIPELINE=legacy), neschimbata. Intoarce alertele consumate."""
     # Citim mai mult decat judecam: plafonul --limit e pe CAZURI NOI (judecate cu
@@ -865,8 +1136,8 @@ def _run_legacy(since, until, seen, stats: dict, args, cycle: int, stamp: str) -
     print(f"[{stamp}] ciclu {cycle}: {len(alerts)} alerte in "
           f"[{since.strftime('%H:%M:%S')}, {until.strftime('%H:%M:%S')}]"
           + (f" (+{left} ramase pentru ciclul urmator)" if left else ""), flush=True)
-    fast_ok = degraded.llm_healthy("fast") if alerts else True
-    last_ts = process_alerts(alerts, seen, stats, model_ok=fast_ok, t2_limit=args.t2_limit)
+    last_ts = max((_g(a, "@timestamp") or "" for a in alerts), default="") or None
+    _judge(alerts, seen, stats, args)            # faza 29: amanare, buget, prioritate
     target = until           # fereastra golita (sau goala): avansam
     full = len(fetched) >= max(args.fetch_limit, args.limit)
     if (left or full) and last_ts:
@@ -888,6 +1159,7 @@ def _run_legacy(since, until, seen, stats: dict, args, cycle: int, stamp: str) -
                 "Verifica-le in Kibana; SOC_PIPELINE=intake pagineaza.",
                 severity="critical", dedup_key="cursor:stall", dedup_minutes=60, host="es-node-1")
     target = cursor_hold(target, stats, seen)
+    _commit_deferred(seen, stats)
     _save_seen(seen)
     save_cursor(target)
     return alerts
@@ -919,19 +1191,18 @@ def _run_intake(since, until, seen, stats: dict, flood: FloodTracker, args, cycl
         acct.critice_notificate = len(notified)
         print(f"  CRITICE la intrare: {len(plan.critical)} cazuri noi, {len(notified)} notificate",
               flush=True)
-    fast_ok = degraded.llm_healthy("fast") if plan.alerts else True
-    process_alerts(plan.alerts, seen, stats, model_ok=fast_ok, t2_limit=args.t2_limit,
-                   notified=notified)
+    _judge(plan.alerts, seen, stats, args, notified=notified)      # faza 29
     process_floods(plan.floods, seen, stats)
     stats["intake"] = acct.model_dump()
     target = cursor_hold(adapter.next_cursor(since, until, plan.last_ts, acct.amanate, acct.trunchiat),
                          stats, seen)
+    _commit_deferred(seen, stats)
     _save_seen(seen)
     save_cursor(target)
     return plan.alerts
 
 
-STATE_WAIT_S = float(os.environ.get("STATE_WAIT_S", "300"))
+STATE_WAIT_S = envcfg.env_float("STATE_WAIT_S", 300.0, 0, 86_400)
 FAIL_STREAK_NOTIFY = 3          # atatea cicluri esuate la rand -> omul e anuntat
 
 
@@ -987,12 +1258,18 @@ def run_positioned(args) -> int:
         for sig, old in previous.items():
             signal.signal(sig, old)
         _CKPT["seen"] = None
+        _DEFER["q"] = None               # faza 29: coada apartine rularii serviciului
 
 
 def _run_loop(args) -> int:
     seen = BoundedSeen(entries=wait_for_state())
     _CKPT.update(seen=seen, at=time.monotonic())
     print(f"[dedup] {len(seen)} chei incarcate din soc-state", flush=True)
+    # faza 29: coada de amanare (se incarca si cu LLM_DEFER=off: ce e deja in ea nu se pierde)
+    _DEFER["q"] = deferral.DeferredQueue.from_docs(load_deferred())
+    print(f"[amanare] LLM_DEFER={'on' if deferral.enabled() else 'off'}, {len(_DEFER['q'])} cazuri in "
+          f"coada, buget ciclu {deferral.cycle_budget_s():.0f} s, rezerva poate inchide: "
+          f"{'DA' if llm_core.fallback_may_close() else 'nu'}", flush=True)
     mode = pipeline()
     flood = FloodTracker()
     print(f"[intrare] SOC_PIPELINE={mode}"
@@ -1039,6 +1316,14 @@ def _run_loop(args) -> int:
             _save_seen(seen)
         except Exception as e:
             cycle_error = _err(e)[:160]
+            if isinstance(e, StateConflict):
+                # faza 29: alt orchestrator scrie in soc-state (cursor / chei / coada): nu s-a scris
+                notify.notify_human(
+                    "Orchestratorul: soc-state scris de ALTA instanta",
+                    "Scrierea conditionata a pozitiei a dat conflict: un al doilea orchestrator ruleaza "
+                    "(sau a rulat manual cu --once/--loop). Opreste-l; doua instante judeca aceleasi "
+                    "alerte de doua ori. Vezi `systemctl status soc-orchestrator` si `ps aux | grep orchestrator`.",
+                    severity="critical", dedup_key="state:conflict", dedup_minutes=60, host="es-node-1")
             tb = traceback.extract_tb(e.__traceback__)
             where = f"{os.path.basename(tb[-1].filename)}:{tb[-1].lineno} in {tb[-1].name}" if tb else "?"
             print(f"[{stamp}] EROARE in ciclul {cycle}: {_err(e)} [{where}] — continui", flush=True)
@@ -1081,6 +1366,7 @@ def _run_loop(args) -> int:
         if "intake" in stats:
             doc["intake"] = stats["intake"]          # faza 26: contabilitatea intrarii
             doc["flood_cases"] = int(stats.get("flood_cases", 0))
+        doc.update(llm_cycle_fields(stats, _DEFER["q"]))     # faza 29: disponibilitate, rezerva, amanare
         err = cycle_metrics.write(WRITER, doc)
         if err:
             print(f"  [metrici ciclu] nescrise: {err}", flush=True)
@@ -1209,7 +1495,9 @@ BUS.subscribe("tier2.rezumat", _on_tier2_summary, isolated=True)
 
 def process_alerts(alerts: list[dict], seen: BoundedSeen, stats: dict | None = None,
                    model_ok: bool = True, t2_limit: int = 0,
-                   hunt: HuntRunner | None = None, notified: set[str] | None = None) -> str | None:
+                   hunt: HuntRunner | None = None, notified: set[str] | None = None,
+                   deferq=None, budget_deadline: float | None = None,
+                   resume: set[str] | None = None, allow_defer: bool = True) -> str | None:
     """Trece fiecare alerta prin calea rapida + politica + escaladare + audit.
     Folosita si de modul manual si de cel cu pozitie (o singura implementare).
 
@@ -1223,6 +1511,13 @@ def process_alerts(alerts: list[dict], seen: BoundedSeen, stats: dict | None = N
 
     `notified` (faza 26) = cheile cazurilor deja notificate la intrare: verdictul lor nu mai
     pagineaza omul a doua oara (persist).
+
+    Faza 29 (llm-fiabil): `deferq` (coada de amanare, doar in modul serviciului cu LLM_DEFER=on):
+    cu modelul cazut, cazurile obisnuite se AMANA (nu primesc pe loc undetermined); clasele critice
+    escaladeaza pe loc, ca inainte. `budget_deadline` (time.monotonic) = bugetul de timp al ciclului:
+    peste el, cazurile necritice raman in coada pentru ciclul urmator. `resume` = cheile reluate din
+    coada (deja in `seen`, dar de judecat acum). Fara `deferq` nimic din toate astea nu ruleaza.
+    Ordinea in ciclu: severitate, apoi varsta (degraded.order_priority).
 
     Intoarce cel mai nou @timestamp din lot (pentru avansarea pozitiei).
     `stats`, daca e dat, numara alertele procesate, escaladate, fara model si Tier 2."""
@@ -1253,6 +1548,10 @@ def process_alerts(alerts: list[dict], seen: BoundedSeen, stats: dict | None = N
         groups = [by_lead[id(a)] for a in degraded.order_backlog([m[0] for _, m in groups], crit_of)]
         print(f"  RESTANTA: {new_cases} cazuri noi ({len(alerts)} alerte) > {degraded.BACKLOG_THRESHOLD}; "
               f"coada ordonata, alertele critical escaladeaza fara model", flush=True)
+    else:
+        # faza 29: si fara restanta, in fiecare ciclu: severitate, apoi varsta (sortare stabila)
+        by_lead = {id(m[0]): (k, m) for k, m in groups}
+        groups = [by_lead[id(a)] for a in degraded.order_priority([m[0] for _, m in groups])]
     if not model_ok:
         print("  MODEL CAZUT: alertele escaladeaza fara verdict de model", flush=True)
     fast = None
@@ -1263,13 +1562,18 @@ def process_alerts(alerts: list[dict], seen: BoundedSeen, stats: dict | None = N
         rule = _g(a, "kibana.alert.rule.name")
         host = _g(a, "host.name")
         entity = f"{host} · {rule}" + (f" ({len(members)} alerte)" if len(members) > 1 else "")
-        if k in seen:
+        if k in seen and not (resume and k in resume):
             print(f"  [duplicat, sarit] {entity}")
             continue
         t0 = datetime.now(timezone.utc)
         failure = None
         out = None
         cdec, cctx = (None, None)
+        # faza 29: bugetul de timp al ciclului epuizat -> cazul necritic asteapta ciclul urmator
+        if (deferq is not None and allow_defer and model_ok and budget_deadline is not None
+                and time.monotonic() > budget_deadline and not (backlog and degraded.is_severe(a))
+                and not never_defer(a) and defer_case(deferq, stats, k, members, "cycle_budget", entity)):
+            continue
         if rt is not None and not (backlog and degraded.is_severe(a)):
             # (alertele grave din restanta escaladeaza oricum fara model: fara fapte de calculat)
             from elasticlab.tier1 import cascade as t1c
@@ -1310,6 +1614,10 @@ def process_alerts(alerts: list[dict], seen: BoundedSeen, stats: dict | None = N
                                                           is EscalationReason.HONEYTOKEN),
                                               sensor_detection=sensor_rules.is_sensor_alert(a),
                                               behavioral=behavioral_rules.is_behavioral(a))
+                        # faza 29: rezerva locala nu inchide (FALLBACK_MAY_CLOSE=off): decide codul
+                        v, esc, used_fb = fallback_gate(v, esc, tr)
+                        if used_fb and stats is not None:
+                            stats["fallback_verdicts"] = stats.get("fallback_verdicts", 0) + 1
                     except degraded.CaseTimeout:
                         failure = degraded.FailureKind.CASE_TIMEOUT
                     except Exception as e:
@@ -1319,6 +1627,12 @@ def process_alerts(alerts: list[dict], seen: BoundedSeen, stats: dict | None = N
                         model_ok = degraded.llm_healthy("fast")
                         failure = (degraded.FailureKind.PROCESSING_ERROR if model_ok
                                    else degraded.FailureKind.MODEL_UNAVAILABLE)
+                # faza 29: modelul cazut -> cazul obisnuit se amana (LLM_DEFER=on), nu primeste pe loc
+                # undetermined; clasele critice si cazurile ajunse la termen escaladeaza ca inainte.
+                if (failure is degraded.FailureKind.MODEL_UNAVAILABLE and deferq is not None
+                        and allow_defer and not never_defer(a)
+                        and defer_case(deferq, stats, k, members, "model_down", entity)):
+                    continue
                 if failure is not None:
                     v, narrative, esc = (degraded.no_model_verdict(host, "fast"),
                                          degraded.NARRATIVE[failure], degraded.failure_escalation())
@@ -1348,17 +1662,29 @@ def process_alerts(alerts: list[dict], seen: BoundedSeen, stats: dict | None = N
                     _cascade_stats(stats, cdec)
                 tier2 = None
                 if esc.escalate:
-                    tier2 = "investigated" if t2_used < t2_limit else "skipped_budget"
+                    # faza 29: "queued" (trimis la Tier 2), nu "investigated": investigatia abia urmeaza
+                    tier2 = "queued" if t2_used < t2_limit else "skipped_budget"
+                meta = llm_meta(tr) if failure is None else {}
+                dent = deferq.get(k) if deferq is not None else None
+                if dent is not None:          # reluat din coada de amanare
+                    meta = {**meta, "deferred_s": int((datetime.now(timezone.utc) - dent.since).total_seconds()),
+                            "deferred_why": dent.why, "deferred_attempts": dent.attempts}
                 v = _record("RAPID", entity, v, narrative, t0,
                             {"rule_name": rule, **case_extra(members), **cextra,
-                             **({"notified_at_intake": True} if notified and k in notified else {})},
+                             **({"notified_at_intake": True} if notified and k in notified else {}),
+                             **({"llm_meta": meta} if meta else {})},
                             escalation=esc, failure=failure, trace=tr,
-                            refs=[alert_ref(x) for x in members[:CASE_MAX_REFS]], tier2=tier2)
+                            refs=[alert_ref(x) for x in members[:CASE_MAX_REFS]], tier2=tier2,
+                            doc_key=case_doc_key(k, members))
                 # Alerta e rezolvata (verdict + audit scrise): fie judecata, fie escaladata la om ca
                 # esec. Marcata INAINTE de efectele secundare ale cascadei: o eroare acolo nu are
                 # voie sa retrimita cazul prin model si sa-i dubleze verdictul.
                 seen.add(k)
                 _RECORD_RETRIES.pop(k, None)
+                if dent is not None:
+                    deferq.remove(k)
+                    if stats is not None:
+                        stats["deferred_resumed"] = stats.get("deferred_resumed", 0) + 1
                 _checkpoint_seen(seen)
                 if cdec is not None:
                     try:
@@ -1381,7 +1707,7 @@ def process_alerts(alerts: list[dict], seen: BoundedSeen, stats: dict | None = N
             _record_failed(stats, k, members, entity, e)
             print()
             continue
-        if tier2 == "investigated":
+        if tier2 == "queued":
             t2_used += 1
             try:
                 case = case_adapter.from_alert(a, esc, v.chain_id,
@@ -1420,6 +1746,11 @@ def startup_problems(args, env=None) -> list[str]:
         v = getattr(args, name, None)
         if v is not None and not (lo <= v <= hi):
             out.append(f"--{name.replace('_', '-')}={v} in afara intervalului [{lo}, {hi}]")
+    # faza 29 (llm-fiabil): variabilele numerice invalide din mediu (citite la import fara exceptie,
+    # cu implicitul) opresc pornirea cu mesaj clar (cod 2), nu cu o urma de stiva in bucla.
+    deferral.enabled(env)
+    llm_core.fallback_may_close()
+    out.extend(envcfg.problems())
     return out
 
 
@@ -1428,7 +1759,7 @@ def main() -> int:
     ap.add_argument("--minutes", type=int, default=60, help="rulare manuala: ultimele N min")
     ap.add_argument("--limit", type=int, default=20,
                     help="cazuri NOI judecate per ciclu (duplicatele nu se numara)")
-    ap.add_argument("--fetch-limit", type=int, default=int(os.environ.get("FETCH_LIMIT", "500")),
+    ap.add_argument("--fetch-limit", type=int, default=envcfg.env_int("FETCH_LIMIT", 500, 1, 10_000),
                     help="alerte citite per ciclu din care se aleg cazurile noi (drenarea duplicatelor)")
     ap.add_argument("--sweep", action="store_true")
     ap.add_argument("--once", action="store_true", help="un ciclu folosind pozitia, apoi iesi")
@@ -1442,9 +1773,9 @@ def main() -> int:
                     help="in --loop: instantaneu de metrici la fiecare N cicluri (30 x 120s = o ora); 0 = niciodata")
     ap.add_argument("--t2-limit", type=int, default=3,
                     help="cate alerte escaladate de Tier 1 merg la Tier 2 pe ciclu; restul raman la om")
-    ap.add_argument("--intake-page", type=int, default=int(os.environ.get("INTAKE_PAGE", "500")),
+    ap.add_argument("--intake-page", type=int, default=envcfg.env_int("INTAKE_PAGE", 500, 1, 10_000),
                     help="SOC_PIPELINE=intake: alerte pe pagina la citire")
-    ap.add_argument("--intake-max", type=int, default=int(os.environ.get("INTAKE_MAX", "20000")),
+    ap.add_argument("--intake-max", type=int, default=envcfg.env_int("INTAKE_MAX", 20000, 1, 1_000_000),
                     help="SOC_PIPELINE=intake: plasa de memorie (alerte citite pe ciclu); restul la ciclul urmator")
     args = ap.parse_args()
 

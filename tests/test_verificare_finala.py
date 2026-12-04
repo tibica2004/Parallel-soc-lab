@@ -263,6 +263,9 @@ ENV_DYNAMIC = {
     "LLM_BASE_URL_{role.upper()}": "LLM_BASE_URL_",
     "MODEL_{role.upper()}": "MODEL_",
     "SOC_SLA_{sev.upper()}_MIN": "SOC_SLA_",
+    # faza 29 (llm-fiabil): rezerva locala per rol
+    "MODEL_{role.upper()}_FALLBACK": "MODEL_",
+    "LLM_BASE_URL_{role.upper()}_FALLBACK": "LLM_BASE_URL_",
 }
 
 

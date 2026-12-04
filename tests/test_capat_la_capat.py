@@ -421,6 +421,8 @@ def test_on_fisierul_de_oprire_readuce_tot_la_model(monkeypatch, tmp_path):
 @pytest.mark.parametrize("pipe", PIPES)
 @pytest.mark.parametrize("cascade", ["off", "on"])
 def test_model_cazut_de_la_inceput_totul_escaladeaza(monkeypatch, tmp_path, pipe, cascade):
+    # faza 29: comportamentul de dinainte = LLM_DEFER=off (cu on, cazurile se amana: teste mai jos)
+    monkeypatch.setenv("LLM_DEFER", "off")
     w = World(monkeypatch, tmp_path, pipeline=pipe, cascade=cascade)
     w.healthy = False
     assert w.run() == 0
@@ -439,6 +441,7 @@ def test_model_cazut_de_la_inceput_totul_escaladeaza(monkeypatch, tmp_path, pipe
 
 
 def test_model_cazut_in_mijlocul_lotului_restul_escaladeaza_fara_model(monkeypatch, tmp_path):
+    monkeypatch.setenv("LLM_DEFER", "off")          # faza 29: comportamentul de dinainte
     w = World(monkeypatch, tmp_path, pipeline="legacy", cascade="off")
 
     def hook(n):
@@ -506,22 +509,22 @@ def test_scrierea_verdictului_cade_o_data_cazul_e_reluat_si_are_exact_un_verdict
     assert w.pages == []                                          # reluare reusita: fara paginare
 
 
-def test_scrierea_auditului_cade_o_data_cel_putin_o_data_nu_cel_mult(monkeypatch, tmp_path):
-    """Limita cunoscuta (nereparata): verdictul se scrie INAINTEA auditului, deci un audit cazut
-    lasa un verdict fara audit, iar reluarea mai scrie unul. Garantia e "cel putin o data": cazul
-    nu se pierde, dar verdicts-history are un document in plus pentru el (fara audit pereche)."""
+def test_scrierea_auditului_cade_o_data_exact_un_verdict_dupa_reluare(monkeypatch, tmp_path):
+    """Faza 29 (era limita cunoscuta in pas-28): verdictul se scrie INAINTEA auditului, deci un audit
+    cazut lasa un verdict fara audit. Acum verdictul si auditul au acelasi _id DETERMINIST (cheia
+    cazului + prima alerta): reluarea scrie PESTE verdictul orfan, nu alaturi. Exact un verdict, cu
+    auditul lui pereche, pentru fiecare alerta."""
     w = World(monkeypatch, tmp_path, pipeline="intake", cascade="off")
     _fail_once(w, "index", "soc-audit", nth=2)
     assert w.run() == 0
-    assert len(w.audits()) == 7 and len(w.verdicts()) == 8
+    assert len(w.audits()) == 7 and len(w.verdicts()) == 8        # orfanul exista dupa primul ciclu
     assert w.run() == 0
-    w.check(exactly_one=False)
-    assert len(w.audits()) == 8 and len(w.verdicts()) == 9
-    per = w.verdicts_per_alert()
-    assert sorted(per.values()) == [1] * 8 + [2]
-    audited = {a["investigation_id"] for a in w.audits()}
-    assert w.verdicts_per_alert([v for v in w.verdicts() if v["investigation_id"] in audited]) \
-        == {a: 1 for a in w.alert_ids}                            # exact un verdict AUDITAT per alerta
+    w.check()                                                    # exact unul per alerta
+    assert len(w.audits()) == 8 and len(w.verdicts()) == 8
+    ids_v = set(w.es.idx["verdicts-history"])
+    assert ids_v == set(w.es.idx["soc-audit"])                   # acelasi _id: verdict <-> audit
+    by_inv = {a["investigation_id"] for a in w.audits()}
+    assert all(v["investigation_id"] in by_inv for v in w.verdicts())
 
 
 def test_scrierea_cazului_cade_verdictul_ramane_si_ciclul_o_numara(monkeypatch, tmp_path):

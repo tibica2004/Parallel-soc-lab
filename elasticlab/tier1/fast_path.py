@@ -38,7 +38,7 @@ from elasticlab.store.esread import ES, esql as _esql
 from elasticlab.core.facts import (
     GUIDES_DIR, SENSITIVE_CHILD, SENSITIVE_CMD, TEMP_DIRS, WEB_SVC_USERS,
 )
-from elasticlab.core.llm import NO_THINK, get_llm, observe_output, parse_json_response
+from elasticlab.core.llm import NO_THINK, observe_output, parse_json_response, resilient
 from elasticlab.contracts.schemas import MITRE_RE, ActionType, Classification, EntityType, Verdict, screen_action_target
 from elasticlab.core.tracing import record_llm
 
@@ -65,7 +65,9 @@ WEBROOTS = ("/var/www/",)
 WEB_EXEC_EXT = {"php", "phtml", "phar", "php5", "jsp", "asp", "aspx", "cgi", "pl", "py"}
 
 
-llm_fast = get_llm("fast")
+# Faza 29 (llm-fiabil): clientul caii de verdict = principalul rolului `fast` (acelasi model si
+# aceiasi parametri ca inainte), cu rezerva locala optionala, circuit si poarta de concurenta.
+llm_fast = resilient("fast")
 
 
 @dataclass(frozen=True)

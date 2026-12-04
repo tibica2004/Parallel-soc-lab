@@ -41,7 +41,7 @@ import time
 from elasticlab.core import eventtime, maintenance
 from elasticlab.tier2.elastic_tools import HUNT_TOOLS, ES, _esql
 from elasticlab.core.tracing import record_llm, set_case_scope
-from elasticlab.core.llm import get_llm, parse_json_response, NO_THINK, observe_output
+from elasticlab.core.llm import resilient, parse_json_response, NO_THINK, observe_output
 from elasticlab.contracts.schemas import MITRE_RE, screen_action_target
 from elasticlab.contracts.schemas import (
     ActionType,
@@ -64,8 +64,10 @@ SUPPORT_LOW = 2
 SUPPORT_HIGH = 3
 
 # get_llm leaga tool-urile pentru rolurile care investigheaza.
-llm_primary = get_llm("hunt").bind_tools(HUNT_TOOLS)
-llm_secondary = get_llm("hunt_b").bind_tools(HUNT_TOOLS)
+# Faza 29 (llm-fiabil): acelasi model si parametri; rezerva locala optionala per rol (MODEL_HUNT_FALLBACK,
+# MODEL_HUNT_B_FALLBACK), circuit si poarta de concurenta (core/llm.ResilientLLM).
+llm_primary = resilient("hunt").bind_tools(HUNT_TOOLS)
+llm_secondary = resilient("hunt_b").bind_tools(HUNT_TOOLS)
 
 
 HUNT_PROMPT = """Esti un threat hunter. Ai primit o anomalie statistica: ceva ce nu s-a

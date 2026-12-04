@@ -205,7 +205,9 @@ def test_tier2_cu_buget(monkeypatch, rec):
     orchestrator.process_alerts(alerts, orchestrator.BoundedSeen(), stats, t2_limit=2, hunt=hunt)
     # 3 escaladate (benign/60 escaladeaza si el pe low_confidence) -> 2 la Tier 2, 2 peste buget
     tier2 = [k["tier2"] for _, k in rec]
-    assert tier2 == ["investigated", "investigated", "skipped_budget", "skipped_budget"]
+    # faza 29: auditul Tier 1 spune "queued" (trimis la Tier 2); "investigated" il scrie Tier 2
+    # insusi, dupa investigatie (inainte Tier 1 scria "investigated" inainte ca Tier 2 sa inceapa).
+    assert tier2 == ["queued", "queued", "skipped_budget", "skipped_budget"]
     assert len(hunt.runs) == 2 and stats["tier2"] == 2 and stats["tier2_skipped"] == 2
     t1_chains = [a[0].chain_id for a, _ in rec]
     for (inp, kind, chain), t1 in zip(hunt.runs, t1_chains):
