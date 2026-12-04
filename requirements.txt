@@ -14,7 +14,7 @@ elasticsearch==9.5.1
 # model: LangGraph + clientul OpenAI-compatibil spre Ollama (core/llm.py, tier1, tier2)
 langchain-core==1.6.3
 langchain-openai==1.6.2
-langgraph==1.2.12
+langgraph==1.2.14
 # granita Pydantic (contracts/), configurari YAML (scenarii, kb/, config/pipelines.yml), HTTP (notify, nday, Kibana)
 pydantic==2.13.5
 PyYAML==6.0.3
