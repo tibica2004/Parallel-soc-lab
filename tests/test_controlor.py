@@ -159,7 +159,7 @@ def test_artefactul_se_salveaza_cu_hash_si_nepotrivirea_e_detectata(tmp_path):
     assert M.load_artifact(tmp_path, P.id, h) == art
     p = M.artifact_path(tmp_path, P.id, h)
     data = json.loads(p.read_text())
-    data["class_counts"]["attack"] += 1                    # cineva modifica fisierul
+    data["class_counts"]["escalate"] += 1                  # cineva modifica fisierul (faza 29: clasele sunt decizii)
     p.write_text(json.dumps(data))
     with pytest.raises(M.HashMismatch):
         M.load_artifact(tmp_path, P.id, h)
@@ -257,7 +257,8 @@ def test_etichetele_schimbate_fata_de_model():
     s = samples()
     art = classifier.train(P.id, 1, P.decision_points, s, P.thresholds)
     assert L.labels_changed(art, s) == 0
-    flipped = [s[0].model_copy(update={"label": "benign" if s[0].label == "attack" else "attack"})] + s[1:]
+    # faza 29: eticheta e acum o decizie (Decision): se compara cu "escalate", nu cu "attack"
+    flipped = [s[0].model_copy(update={"label": "drop" if s[0].label == "escalate" else "escalate"})] + s[1:]
     assert L.labels_changed(art, flipped) == 1
     assert L.labels_changed(art, s[1:]) == 1
     assert L.labels_changed(None, s) == len(s)

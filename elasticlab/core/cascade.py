@@ -3,10 +3,15 @@
 Pentru fiecare caz nou, dupa faptele calculate o singura data (pasul 0):
 
   1. clasa critica sau o podea care s-ar aplica  -> sare peste 2-3, merge la 4   (L4)
-  2. grup cu consens uman: benign -> inchidere; attack -> motiv + pasul 4
-  3. sursa de decizie activa si sigura: benign peste prag -> inchidere;
-     atac probabil -> motiv + pasul 4; outlier sau nesigur -> pasul 4
+  2. grup cu consens uman: drop -> inchidere; escalate -> motiv + pasul 4;
+     investigate -> motiv de investigatie + pasul 4 (faza 29; niciodata inchis)
+  3. sursa de decizie activa si sigura: drop (benign) peste prag -> inchidere;
+     escalate (atac probabil) / investigate -> motiv + pasul 4; outlier sau nesigur -> pasul 4
   4. fast_path + should_escalate, ca azi
+
+Faza 29 (etichete): DOAR Drop inchide. Escalate si Investigate escaladeaza amandoua (motiv care
+forteaza escaladarea); Investigate pastreaza sensul "undetermined" (neclar, la om) si are motivul lui,
+ca omul sa vada de ce. POARTA DATORATA: schimbare pe calea de verdict, harness-ul nu poate rula.
 
 Cascada scurteaza drumul DOAR pentru inchideri. Inchiderea si motivele au efect doar cand
 T1_CASCADE=on SI pipeline-ul are model activ; altfel decizia se inregistreaza (umbra) si cazul
@@ -78,10 +83,12 @@ def decide(inp: CascadeInputs) -> CascadeDecision:
 
     effective = inp.mode is CascadeMode.ON and inp.pipeline_active
     step, would_close, reasons = CascadeStep.FAST_PATH, False, []
-    if inp.consensus is Consensus.BENIGN:
+    if inp.consensus is Consensus.DROP:
         step, would_close = CascadeStep.HUMAN_LABEL, True
-    elif inp.consensus is Consensus.ATTACK:
+    elif inp.consensus is Consensus.ESCALATE:
         step, reasons = CascadeStep.HUMAN_LABEL, [EscalationReason.BUCKET_LABELED_ATTACK.value]
+    elif inp.consensus is Consensus.INVESTIGATE:
+        step, reasons = CascadeStep.HUMAN_LABEL, [EscalationReason.BUCKET_LABELED_INVESTIGATE.value]
     elif inp.prediction is not None:
         p = inp.prediction
         th = inp.pipeline.thresholds
@@ -94,6 +101,8 @@ def decide(inp: CascadeInputs) -> CascadeDecision:
             step, would_close = CascadeStep.MODEL, True
         elif p.decision is ModelDecision.ATTACK:
             step, reasons = CascadeStep.MODEL, [EscalationReason.MODEL_ATTACK_LIKELY.value]
+        elif p.decision is ModelDecision.INVESTIGATE:
+            step, reasons = CascadeStep.MODEL, [EscalationReason.MODEL_INVESTIGATE_LIKELY.value]
         # nesigur sau outlier: pasul 4, fara motiv
     control = False
     applied = False

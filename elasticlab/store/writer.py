@@ -20,8 +20,7 @@ from datetime import datetime
 from typing import Callable
 
 from elasticlab.contracts.learning import BucketKey, CascadeDecision, Consensus, Vote, as_utc
-from elasticlab.core.buckets import consensus
-from elasticlab.core.feedback_stats import effective_consensus
+from elasticlab.core.buckets import consensus_fields   # faza 29 (etichete): 3 decizii + aprobare
 
 VERDICTS_IDX = "verdicts-history"
 AUDIT_IDX = "soc-audit"
@@ -147,7 +146,8 @@ def _vote_obj(x: dict) -> Vote:
     at = _parse_ts(x.get("at"))
     if at is None:
         raise ValueError("vot fara moment valid")
-    return Vote(user=x["user"], label=x["label"], at=at, notes=(x.get("notes") or "")[:500])
+    return Vote(user=x["user"], label=x["label"], at=at, notes=(x.get("notes") or "")[:500],
+                approval=x.get("approval"))        # faza 29 (etichete): None = conteaza
 
 
 def _valid_votes(raw) -> list[tuple[dict, Vote]]:
@@ -168,9 +168,12 @@ def _compact_votes(pairs: list[tuple[dict, Vote]]) -> list[dict]:
     simpla a celor mai vechi voturi ar scoate din consens un om care a votat demult o singura data.)"""
     order = sorted(range(len(pairs)), key=lambda i: (pairs[i][1].at, pairs[i][1].user, i))
     latest: dict[str, int] = {}
+    counted: dict[str, int] = {}          # faza 29 (etichete): si ultimul vot care CONTEAZA al fiecarui om
     for i in order:
         latest[pairs[i][1].user] = i
-    keep = set(latest.values())
+        if pairs[i][1].counts:
+            counted[pairs[i][1].user] = i
+    keep = set(latest.values()) | set(counted.values())
     room = max(0, MAX_VOTES - len(keep))
     old = [i for i in order if i not in keep]
     keep |= set(old[len(old) - room:] if room else [])
@@ -240,12 +243,11 @@ def add_bucket_vote(es, bucket_id: str, vote: dict, *, refresh: str | None = HUM
         pairs = _valid_votes(cur.get("votes")) + [(vote, v)]
         if len({p[1].user for p in pairs}) > MAX_VOTERS:
             raise ValueError("prea multi votanti pe un grup")
-        c, a, b = consensus([p[1] for p in pairs])
         # Faza 27: decizia asteptata (pusa de un administrator) ramane decizia finala; votul
         # majoritar se pastreaza separat, ca sa se vada cand oamenii nu sunt de acord cu ea.
-        final = effective_consensus(c.value, (cur.get("override") or {}).get("label"))
-        cur.update(votes=_compact_votes(pairs), consensus=final, consensus_votes=c.value,
-                   votes_attack=a, votes_benign=b, labeled_at=v.at.isoformat())
+        cur.update(votes=_compact_votes(pairs),
+                   **consensus_fields([p[1] for p in pairs], (cur.get("override") or {}).get("label")),
+                   labeled_at=v.at.isoformat())
         return cur
 
     return _rmw(es, bucket_id, change, refresh)
@@ -270,7 +272,8 @@ def set_bucket_override(es, bucket_id: str, override: dict | None, *, at: dateti
     def change(cur: dict | None) -> dict | None:
         if cur is None:
             return None
-        c, a, b = consensus([p[1] for p in _valid_votes(cur.get("votes"))])
+        fields = consensus_fields([p[1] for p in _valid_votes(cur.get("votes"))],
+                                  (override or {}).get("label"))
         hist = list(cur.get("override_history") or [])
         if cur.get("override"):
             hist.append({**cur["override"], "replaced_at": at.isoformat()})
@@ -279,9 +282,7 @@ def set_bucket_override(es, bucket_id: str, override: dict | None, *, at: dateti
             cur.pop("override", None)
         else:
             cur["override"] = override
-        cur.update(consensus=effective_consensus(c.value, (override or {}).get("label")),
-                   consensus_votes=c.value, votes_attack=a, votes_benign=b,
-                   labeled_at=at.isoformat())
+        cur.update(**fields, labeled_at=at.isoformat())
         return cur
 
     return _rmw(es, bucket_id, change, refresh)
@@ -296,3 +297,58 @@ def set_bucket_tier2(es, bucket_id: str, *, summary: str, chain_id: str | None, 
         return cur
 
     return _rmw(es, bucket_id, change)
+
+
+# ---------------- faza 29 (etichete): aprobarea feedback-ului ----------------
+
+MAX_APPROVAL_LOG = 100
+
+
+def review_bucket_vote(es, bucket_id: str, vote_id: str, review: dict, *,
+                       refresh: str | None = HUMAN_REFRESH) -> tuple[dict | None, str]:
+    """Aprobarea / respingerea unui vot in asteptare (FEEDBACK_APPROVAL=on). `review` vine gata
+    construit din eval/labeling.build_vote_review, la actiunea unui ADMINISTRATOR autentificat (alt
+    om decat votantul). Recalculeaza consensul: doar voturile aprobate conteaza. Urma: campurile
+    `approval`, `reviewed_by`, `reviewed_at` pe vot si o intrare in `approval_log` pe grup.
+
+    Intoarce (document, rezultat): rezultat = "ok" | "missing" (grupul nu exista) | "no_vote"
+    (niciun vot cu acest identificator) | "not_pending" (deja aprobat/respins, sau acelasi om a votat
+    din nou intre timp: votul nou il inlocuieste) | "self" (votul administratorului insusi: patru ochi)."""
+    state = review.get("approval")
+    if state not in ("approved", "rejected") or not review.get("reviewed_by") or not review.get("reviewed_at"):
+        raise ValueError("revizuire invalida")
+    out = {"result": "missing"}
+
+    def change(cur: dict | None) -> dict | None:
+        if cur is None:
+            out["result"] = "missing"
+            return None
+        votes = [dict(x) for x in (cur.get("votes") or []) if isinstance(x, dict)]
+        hit = next((x for x in votes if x.get("vote_id") == vote_id), None)
+        if hit is None:
+            out["result"] = "no_vote"
+            return None
+        mine = _parse_ts(hit.get("at"))
+        newer = any(x is not hit and x.get("user") == hit.get("user") and mine is not None
+                    and (_parse_ts(x.get("at")) or mine) > mine for x in votes)
+        if hit.get("approval") != "pending" or newer:
+            out["result"] = "not_pending"
+            return None
+        if hit.get("user") == review["reviewed_by"]:
+            out["result"] = "self"
+            return None
+        hit.update(approval=state, reviewed_by=review["reviewed_by"], reviewed_at=review["reviewed_at"],
+                   review_notes=(review.get("notes") or "")[:500])
+        pairs = _valid_votes(votes)
+        log = list(cur.get("approval_log") or [])
+        log.append({"vote_id": vote_id, "user": hit.get("user"), "label": hit.get("label"),
+                    "approval": state, "reviewed_by": review["reviewed_by"],
+                    "reviewed_at": review["reviewed_at"]})
+        cur.update(votes=votes, approval_log=log[-MAX_APPROVAL_LOG:],
+                   **consensus_fields([p[1] for p in pairs], (cur.get("override") or {}).get("label")),
+                   labeled_at=review["reviewed_at"])
+        out["result"] = "ok"
+        return cur
+
+    doc = _rmw(es, bucket_id, change, refresh)
+    return (doc if out["result"] == "ok" else None), out["result"]

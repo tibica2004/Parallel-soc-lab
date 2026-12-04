@@ -57,7 +57,7 @@ def test_L2_alerta_in_grup_etichetat_nu_primeste_eticheta_si_nu_schimba_voturile
     W.observe_bucket(es, KEY, dec(applied=True, would_close=True), at=NOW, alert_count=5, examples=[],
                      chain_id=None, final_classification="benign")
     after = es.docs[KEY.bucket_id]
-    assert after["votes"] == before["votes"] and after["consensus"] == "benign"
+    assert after["votes"] == before["votes"] and after["consensus"] == "drop"     # faza 29: decizia
     assert "ground_truth" not in after and all("ground_truth" not in e for e in after["examples"])
 
 
@@ -72,7 +72,7 @@ def test_conflictul_de_scriere_se_reincearca():
     W.observe_bucket(es, KEY, dec(), at=NOW, alert_count=1, examples=[], chain_id=None, final_classification=None)
     es.conflicts = 2
     W.add_bucket_vote(es, KEY.bucket_id, build_bucket_vote("ana", "attack", "", NOW))
-    assert es.docs[KEY.bucket_id]["consensus"] == "attack"
+    assert es.docs[KEY.bucket_id]["consensus"] == "escalate"                       # faza 29: decizia
     es.conflicts = 99
     with pytest.raises(RuntimeError):
         W.add_bucket_vote(es, KEY.bucket_id, build_bucket_vote("dan", "benign", "", NOW))

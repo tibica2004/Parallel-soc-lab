@@ -239,14 +239,15 @@ def test_decizia_asteptata_de_la_administrator(es, calls, tmp_path):
     r = c.post(f"/b/{B1}/override", data={"label": "attack", "csrf": csrf, "notes": XSS})
     assert r.status_code == 303
     d = es.docs[B1]
-    assert d["consensus"] == "attack" and d["consensus_votes"] == "benign" and len(d["votes"]) == 2
+    # faza 29: in document se scrie decizia; formularele vechi (attack/benign) sunt acceptate
+    assert d["consensus"] == "escalate" and d["consensus_votes"] == "drop" and len(d["votes"]) == 2
     assert d["override"]["user"] == "operator" and d["override"]["label_source"] == "human"
     assert "ground_truth" not in d and calls["demote"] == [("executie_web", B1)]
     c.post(f"/b/{B1}/label", data={"label": "benign", "csrf": csrf})   # dupa vot se vede pagina completa
     page = c.get(f"/b/{B1}").text
-    assert "decizie asteptata" in page and "votul majoritar: benign" in page and XSS not in page
+    assert "decizie asteptata" in page and "votul majoritar: drop" in page and XSS not in page
     c.post(f"/b/{B1}/override", data={"label": "clear", "csrf": csrf})
-    assert es.docs[B1]["consensus"] == "benign" and "override" not in es.docs[B1]
+    assert es.docs[B1]["consensus"] == "drop" and "override" not in es.docs[B1]
 
 
 def test_api_cu_caile_arcanna(es, calls, tmp_path):
@@ -257,21 +258,26 @@ def test_api_cu_caile_arcanna(es, calls, tmp_path):
     jobs = c.get("/api/v1/jobs", headers=h).json()
     assert [j["job_id"] for j in jobs] == [p.id for p in CFG.pipelines]
     j = c.get("/api/v1/jobs/executie_web", headers={"Authorization": f"Bearer {TOKEN}"}).json()
-    assert j["status"] == "activ" and j["active_model_id"] == hashes[0] and j["labels"] == ["attack", "benign"]
+    # faza 29: etichetele pipeline-ului sunt cele trei decizii
+    assert j["status"] == "activ" and j["active_model_id"] == hashes[0] and j["labels"] == ["escalate", "drop", "investigate"]
     assert c.get("/api/v1/jobs/nu_exista", headers=h).status_code == 404
-    assert c.get("/api/v1/jobs/executie_web/labels", headers=h).json() == ["attack", "benign"]
+    assert c.get("/api/v1/jobs/executie_web/labels", headers=h).json() == ["escalate", "drop", "investigate"]
     assert c.post("/api/v1/jobs/executie_web/train", headers=h).status_code == 200
     assert c.post("/api/v1/jobs/nu_exista/train", headers=h).status_code == 404 and calls["train"] == ["executie_web"]
 
     b = c.get(f"/api/v1/buckets/executie_web/{B1}", headers=h).json()
-    assert b["result"] == "benign" and b["confidence_score"] == 97 and b["bucket_state"] == "in_kb"
-    assert b["consensus"] == "benign" and b["agreement_score"] == 1.0 and b["outlier"] is False
+    # faza 29: rezultatul si consensul se dau ca decizii (benign -> drop), si pentru documentele vechi
+    assert b["result"] == "drop" and b["confidence_score"] == 97 and b["bucket_state"] == "in_kb"
+    assert b["consensus"] == "drop" and b["agreement_score"] == 1.0 and b["outlier"] is False
     assert c.get(f"/api/v1/buckets/webroot/{B1}", headers=h).status_code == 404          # alt pipeline
     # feedback: omul e cel al tokenului, nu un camp din cerere
     r = c.put(f"/api/v1/buckets/executie_web/{B3}/feedback", headers=h,
               json={"feedback": "attack", "cortex_user": "altcineva"})
     assert r.status_code == 200 and es.docs[B3]["votes"][-1]["user"] == "robot"
-    assert c.put(f"/api/v1/buckets/executie_web/{B3}/feedback", headers=h, json={"feedback": "Drop"}).status_code == 400
+    # faza 29: "Drop" (ca in Arcanna) e acum o decizie valida; o eticheta necunoscuta ramane 400
+    assert c.put(f"/api/v1/buckets/executie_web/{B3}/feedback", headers=h, json={"feedback": "Exploit"}).status_code == 400
+    assert c.put(f"/api/v1/buckets/executie_web/{B3}/feedback", headers=h, json={"feedback": "Drop"}).status_code == 200
+    assert es.docs[B3]["votes"][-1]["label"] == "drop"
     assert c.put(f"/api/v1/buckets/webroot/{B3}/feedback", headers=h, json={"feedback": "attack"}).status_code == 404
 
     m = c.post("/api/v2/metrics/job", headers=h, json={"job_id": "executie_web"}).json()

@@ -22,6 +22,12 @@ iar o tranzitie care nu mai corespunde starii de pe disc nu se aplica (raportul 
 rularea urmatoare o recalculeaza). Efectele (notificare, metrici, audit) pleaca doar pentru ce s-a
 aplicat, dupa eliberarea lacatului.
 
+Faza 29 (etichete): etichetele sunt decizii (escalate | drop | investigate; vechi attack | benign,
+traduse la citire). Peste tot aici "nu Drop" (escalate SAU investigate) e partea care nu are voie sa
+fie inchisa: inchiderea pe un grup investigate e numarata la fel ca pe unul escalate, iar o decizie
+investigate pe un grup inchis retrogradeaza modelul ca un escalate. `pipeline_class_precision` da
+precizia unei decizii (cu limita Wilson) pe un pipeline, pentru autonomia castigata.
+
 Citirile din Elasticsearch au limita (FETCH). Cand o limita e atinsa, raportul are `truncated`
 (numele interogarii, cate potriviri, cate citite) — statisticile sunt atunci pe cele mai NOI
 documente, nu pe toate; antrenarea nu porneste pe un set de etichete trunchiat.
@@ -34,10 +40,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from elasticlab.contracts.learning import (ActiveStats, ControllerInput, LabeledBucket, ModelRecord,
-                                           ModelState, PipelineConfig, ShadowStats, Transition,
-                                           ValidationMetrics, as_utc)
+from elasticlab.contracts.learning import (DECIDED_STORED, DECISIONS, ActiveStats, ControllerInput,
+                                           LabeledBucket, ModelRecord, ModelState, PipelineConfig,
+                                           ShadowStats, Transition, ValidationMetrics, as_utc,
+                                           decision_value)
 from elasticlab.core import classifier, controller, pipelines, stats
+from elasticlab.core import feedback_stats as FS
 from elasticlab.core import learning_metrics as LM
 from elasticlab.store import buckets as B
 from elasticlab.store import models as M
@@ -85,15 +93,31 @@ def _search(es, index: str, *, query: dict, what: str, trunc: dict | None, size:
 
 # ---------------- antrenare ----------------
 
+def _both_sides(samples) -> bool:
+    """Exista si Drop, si cel putin o decizie care nu e Drop (altfel modelul nu are cu ce compara)."""
+    labs = {decision_value(s.label) for s in samples}
+    return "drop" in labs and bool(labs & {"escalate", "investigate"})
+
+
+def label_counts(samples) -> dict[str, int]:
+    """Etichetele pe decizii (vechile attack / benign traduse)."""
+    out = {d: 0 for d in DECISIONS}
+    for s in samples:
+        d = decision_value(s.label)
+        if d is not None:
+            out[d] += 1
+    return out
+
+
 def train_candidate(p: PipelineConfig, samples: list[LabeledBucket], now: datetime, root: Path,
                     manifest: dict, write: bool) -> tuple[ModelRecord | None, list[LabeledBucket]]:
     """Candidatul pipeline-ului din etichetele umane. Intoarce (record, setul de validare)."""
     if p.decision_source != "own_model":
         return None, []
-    if len(samples) < MIN_TRAIN or len({s.label for s in samples}) < 2:
+    if len(samples) < MIN_TRAIN or not _both_sides(samples):
         return None, []
     train, val = classifier.split_by_bucket(samples)
-    if len({s.label for s in train}) < 2:
+    if not _both_sides(train):
         # Validarea = cele mai noi grupuri; daca a luat toata clasa rara, antrenarea ar ramane pe o
         # singura clasa (model care spune "benign" doar din prior). Nu se antreneaza nimic.
         return None, []
@@ -106,11 +130,11 @@ def train_candidate(p: PipelineConfig, samples: list[LabeledBucket], now: dateti
     existing = M.find(manifest, p.id, h)
     if existing is not None:
         return existing, val
+    lc = label_counts(samples)
     rec = ModelRecord(pipeline=p.id, model_hash=h, algorithm=classifier.ALGORITHM,
                       dp_version=p.decision_points_version, trained_at=now, n_train=len(train),
-                      n_validation=len(val),
-                      labels_attack=sum(1 for s in samples if s.label == "attack"),
-                      labels_benign=sum(1 for s in samples if s.label == "benign"),
+                      n_validation=len(val), labels_attack=lc["escalate"], labels_benign=lc["drop"],
+                      labels_investigate=lc["investigate"],
                       validation=classifier.evaluate(art, val), state=ModelState.CANDIDATE,
                       state_since=now)
     M.upsert(manifest, rec)
@@ -121,23 +145,31 @@ def external_metrics(docs: list[dict], p: PipelineConfig) -> ValidationMetrics:
     """Pur. Sursa externa nu se antreneaza: "validarea" ei = deciziile pe care le-a scris pe grupurile
     etichetate (system.decision, din umbra), fata de consensul uman."""
     tp = fp = fn = tn = 0
+    n_e = n_i = closed_e = closed_i = 0
     for d in docs:
-        lab, s = d.get("consensus"), d.get("system") or {}
-        if lab not in ("attack", "benign") or s.get("decision") is None:
+        lab, s = decision_value(d.get("consensus")), d.get("system") or {}
+        if lab is None or s.get("decision") is None:
             continue
         closes = (s.get("decision") == "benign" and not s.get("outlier")
                   and int(s.get("confidence") or 0) >= p.thresholds.benign_close)
-        if lab == "attack":
-            fn += int(closes)
-            tp += int(not closes)
-        else:
+        if lab == "drop":
             tn += int(closes)
             fp += int(not closes)
+            continue
+        fn += int(closes)
+        tp += int(not closes)
+        if lab == "escalate":
+            n_e += 1
+            closed_e += int(closes)
+        else:
+            n_i += 1
+            closed_i += int(closes)
     prec = round(tp / (tp + fp), 4) if tp + fp else None
     rec = round(tp / (tp + fn), 4) if tp + fn else None
     f1 = None if prec is None or rec is None else (round(2 * prec * rec / (prec + rec), 4) if prec + rec else 0.0)
-    return ValidationMetrics(n=tp + fp + fn + tn, n_attack=tp + fn, n_benign=fp + tn, closures=tn + fn,
-                             closures_correct=tn, closed_attacks=fn, tp=tp, fp=fp, fn=fn, tn=tn,
+    return ValidationMetrics(n=tp + fp + fn + tn, n_attack=n_e, n_benign=fp + tn, n_investigate=n_i,
+                             closures=tn + fn, closures_correct=tn, closed_attacks=closed_e,
+                             closed_investigate=closed_i, tp=tp, fp=fp, fn=fn, tn=tn,
                              precision=prec, recall=rec, f1=f1)
 
 
@@ -152,8 +184,9 @@ def external_candidate(es, p: PipelineConfig, now: datetime, manifest: dict,
     # Doar grupurile versiunii curente a punctelor de decizie (etichetele vechi nu se aplica).
     docs = _search(es, writer.BUCKETS_IDX, what="external_labeled", trunc=trunc, query={"bool": {"filter": [
         {"term": {"pipeline": p.id}}, {"term": {"dp_version": p.decision_points_version}},
-        {"terms": {"consensus": ["attack", "benign"]}}]}}, sort=[{"bucket_id": "asc"}])
+        {"terms": {"consensus": list(DECIDED_STORED)}}]}}, sort=[{"bucket_id": "asc"}])
     docs = [d for d in docs if d.get("dp_version") in (None, p.decision_points_version)]
+    lc = {k: sum(1 for d in docs if decision_value(d.get("consensus")) == k) for k in DECISIONS}
     val = external_metrics(docs, p)
     old = M.find(manifest, p.id, h)
     if old is not None:
@@ -162,8 +195,8 @@ def external_candidate(es, p: PipelineConfig, now: datetime, manifest: dict,
         return old
     rec = ModelRecord(pipeline=p.id, model_hash=h, algorithm="external-field",
                       dp_version=p.decision_points_version, trained_at=now, n_train=0, n_validation=val.n,
-                      labels_attack=sum(1 for d in docs if d.get("consensus") == "attack"),
-                      labels_benign=sum(1 for d in docs if d.get("consensus") == "benign"),
+                      labels_attack=lc["escalate"], labels_benign=lc["drop"],
+                      labels_investigate=lc["investigate"],
                       validation=val, state=ModelState.CANDIDATE, state_since=now)
     M.upsert(manifest, rec)
     return rec
@@ -186,15 +219,17 @@ def labels_changed(art: dict | None, samples: list[LabeledBucket]) -> int:
     """Cate etichete difera fata de cele pe care s-a antrenat modelul (noi, schimbate, disparute)."""
     if art is None:
         return len(samples)
-    old = {bid: lab for bid, _row, lab in art.get("labeled", [])}
-    now = {s.bucket_id: s.label for s in samples}
+    # Modelele vechi au attack / benign: aceeasi decizie nu e o schimbare.
+    old = {bid: decision_value(lab) for bid, _row, lab in art.get("labeled", [])}
+    now = {s.bucket_id: decision_value(s.label) for s in samples}
     return sum(1 for b in set(old) | set(now) if old.get(b) != now.get(b))
 
 
 # ---------------- statistici din Elasticsearch ----------------
 
 def _verdicts(es, pipeline: str, since: datetime, extra: list[dict] | None = None,
-              fields=("cascade", "classification", "ground_truth", "bucket_id", "@timestamp"),
+              fields=("cascade", "classification", "ground_truth", "bucket_id", "@timestamp",
+                      "proposed_action"),
               trunc: dict | None = None) -> list[dict]:
     """Verdictele pipeline-ului, cele mai NOI primele (daca limita se atinge, se pierd cele vechi,
     iar `trunc` o spune)."""
@@ -242,7 +277,8 @@ def shadow_stats(rows: list[dict], bucket_docs: dict[str, dict], model_hash: str
             continue
         if not would:
             continue
-        on_attack += int((bucket_docs.get(c.get("bucket_id")) or {}).get("consensus") == "attack")
+        on_attack += int(decision_value((bucket_docs.get(c.get("bucket_id")) or {}).get("consensus"))
+                         in ("escalate", "investigate"))
         if c.get("applied"):
             unjudged += 1
             continue
@@ -252,13 +288,18 @@ def shadow_stats(rows: list[dict], bucket_docs: dict[str, dict], model_hash: str
                        closures_on_attack_buckets=on_attack, unjudged=unjudged)
 
 
-def case_label(row: dict, bucket_docs: dict[str, dict]) -> str | None:
-    """Eticheta umana a unui caz: ground_truth-ul lui (pus de om), altfel consensul grupului."""
+def _gt(row: dict) -> str | None:
     gt = row.get("ground_truth")
-    if gt in ("attack", "benign"):
+    return decision_value(gt) if gt in ("attack", "benign") else None
+
+
+def case_label(row: dict, bucket_docs: dict[str, dict]) -> str | None:
+    """Eticheta umana a unui caz, ca decizie: ground_truth-ul lui (pus de om; attack = escalate,
+    benign = drop), altfel decizia finala a grupului (escalate | drop | investigate)."""
+    gt = _gt(row)
+    if gt is not None:
         return gt
-    cons = (bucket_docs.get((row.get("cascade") or {}).get("bucket_id")) or {}).get("consensus")
-    return cons if cons in ("attack", "benign") else None
+    return decision_value((bucket_docs.get((row.get("cascade") or {}).get("bucket_id")) or {}).get("consensus"))
 
 
 def control_label(row: dict, bucket_docs: dict[str, dict]) -> str | None:
@@ -270,14 +311,14 @@ def control_label(row: dict, bucket_docs: dict[str, dict]) -> str | None:
     care intre timp a devenit attack (s-a schimbat dupa inchidere: semnal real). Restul = nejudecat
     (None). Inchiderile modelului (pasul 3) au aparut fara consens, deci consensul de acum e
     independent de ele si ramane valabil."""
-    gt = row.get("ground_truth")
-    if gt in ("attack", "benign"):
+    gt = _gt(row)
+    if gt is not None:
         return gt
     c = row.get("cascade") or {}
-    cons = (bucket_docs.get(c.get("bucket_id")) or {}).get("consensus")
+    cons = decision_value((bucket_docs.get(c.get("bucket_id")) or {}).get("consensus"))
     if c.get("step") == "human_label":
-        return "attack" if cons == "attack" else None
-    return cons if cons in ("attack", "benign") else None
+        return cons if cons in ("escalate", "investigate") else None
+    return cons
 
 
 def control_report(rows_since_active: list[dict], bucket_docs: dict[str, dict]) -> dict:
@@ -287,7 +328,7 @@ def control_report(rows_since_active: list[dict], bucket_docs: dict[str, dict]) 
       labeled        cu eticheta care masoara ceva (control_label)
       unlabeled      fara nicio eticheta: nu masoara nimic pana nu le priveste un om
       circular       inchideri ale pasului 2 cu doar consensul care le-a provocat: NEJUDECATE
-      disagreements  etichetate attack
+      disagreements  etichetate escalate SAU investigate (orice nu e Drop)
       disagreement_rate / disagreement_upper95
                      proportia si limita superioara Wilson 95%: "0 din 5" inseamna cel mult 0.43"""
     ctrl = [r for r in rows_since_active if (r.get("cascade") or {}).get("control_sample")]
@@ -295,7 +336,7 @@ def control_report(rows_since_active: list[dict], bucket_docs: dict[str, dict]) 
     circular = sum(1 for r, lab in zip(ctrl, labels)
                    if lab is None and case_label(r, bucket_docs) is not None)
     labeled = [x for x in labels if x is not None]
-    dis = sum(1 for x in labeled if x == "attack")
+    dis = sum(1 for x in labeled if x != "drop")
     return {"cases": len(ctrl), "labeled": len(labeled),
             "unlabeled": len(ctrl) - len(labeled) - circular, "circular": circular,
             "disagreements": dis, "disagreement_rate": LM.rate(dis, len(labeled)),
@@ -313,13 +354,20 @@ def attack_on_closed(doc: dict, since: datetime) -> bool:
     t = _ts_or_none(lc)
     if t is not None and t < since:
         return False
-    try:
-        votes = int(doc.get("votes_attack") or 0)
-    except (TypeError, ValueError):
-        votes = 1
+    votes = 0
+    for k in ("votes_attack", "votes_escalate", "votes_investigate"):
+        try:
+            votes += int(doc.get(k) or 0)
+        except (TypeError, ValueError):
+            votes += 1
+    # Faza 29: si un vot escalate / investigate IN ASTEPTAREA aprobarii (retrogradarea e directia
+    # sigura; nu e consens si nu intra la antrenare). Un vot respins nu mai conteaza.
+    pending = any(isinstance(v, dict) and v.get("approval") == "pending"
+                  and decision_value(v.get("label")) in ("escalate", "investigate")
+                  for v in doc.get("votes") or [])
     ov = doc.get("override")
-    return (votes > 0 or doc.get("consensus") == "attack"
-            or (isinstance(ov, dict) and ov.get("label") == "attack"))
+    return (votes > 0 or pending or decision_value(doc.get("consensus")) in ("escalate", "investigate")
+            or (isinstance(ov, dict) and decision_value(ov.get("label")) in ("escalate", "investigate")))
 
 
 def active_stats(rows_since_active: list[dict], rows_24h: list[dict], bucket_docs: dict[str, dict],
@@ -359,10 +407,51 @@ def pipeline_metrics(rows: list[dict], bucket_docs: dict[str, dict]) -> dict:
         if c.get("model_hash") and c.get("decision") == "benign":
             lab = case_label(r, bucket_docs)
             if lab is not None:
-                rel.append((c.get("confidence"), lab == "benign"))
+                rel.append((c.get("confidence"), lab == "drop"))
+    # Faza 29: trei decizii. `decisions` = matricea 3x3 pe decizia SISTEMULUI (cascada + verdictul
+    # scris); `decision_precision` = precizia fiecarei decizii cu limita Wilson, pe tot drumul
+    # (`all`) si doar pe cascada (`cascade`).
+    full = decision_pairs(rows, bucket_docs)
+    casc = decision_pairs(rows, bucket_docs, cascade_only=True)
     return {"cascade": LM.confusion(pairs), "reliability_benign": stats.reliability_table(rel),
+            "decisions": FS.confusion3(full),
+            "decision_precision": {"all": {d: FS.class_precision(full, d) for d in DECISIONS},
+                                   "cascade": {d: FS.class_precision(casc, d) for d in DECISIONS}},
             "steps": LM.step_counts((r.get("cascade") or {}).get("step") or "?" for r in rows),
             "cases": len(rows)}
+
+
+def decision_pairs(rows: list[dict], bucket_docs: dict[str, dict], *, cascade_only: bool = False
+                   ) -> list[tuple[str, str]]:
+    """Pur. (decizia omului, decizia sistemului) pe cazurile care le au pe amandoua."""
+    out = []
+    for r in rows:
+        h = case_label(r, bucket_docs)
+        s = FS.system_decision(r.get("cascade"), r.get("classification"), r.get("proposed_action"),
+                               cascade_only=cascade_only)
+        if h is not None and s is not None:
+            out.append((h, s))
+    return out
+
+
+def pipeline_class_precision(es, pipeline: str, decision: str = "drop", *, days: int = STATS_DAYS,
+                             cascade_only: bool = False, now: datetime | None = None) -> dict:
+    """Precizia deciziei `decision` a sistemului pe pipeline-ul `pipeline`, fata de etichetele umane
+    (ground_truth pe caz sau decizia finala a grupului), pe verdictele din ultimele `days` zile.
+
+    Intoarce dictionarul din core.feedback_stats.class_precision — `decision`, `n` (cazuri decise
+    `decision` de sistem si etichetate de om), `correct`, `precision`, `wilson_lower` (95%), `wrong`
+    (pe decizia omului) — plus `pipeline`, `days`, `cascade_only`, `cases` (verdicte citite) si
+    `truncated` (limita de citire atinsa: cifra e pe cele mai noi verdicte). `es` = clientul de
+    invatare (ES_LEARNING_WRITER_API_KEY: citeste verdicts-history si soc-buckets). Ridica exceptiile
+    Elasticsearch (apelantul decide: fara masuratoare = fara autonomie)."""
+    now = as_utc(now or _now())
+    trunc: dict = {}
+    rows = _verdicts(es, pipeline, now - timedelta(days=days), trunc=trunc)
+    bdocs = _bucket_docs(es, {(r.get("cascade") or {}).get("bucket_id") for r in rows} - {None})
+    out = FS.class_precision(decision_pairs(rows, bdocs, cascade_only=cascade_only), decision)
+    return {**out, "pipeline": pipeline, "days": days, "cascade_only": cascade_only, "cases": len(rows),
+            "truncated": bool(trunc)}
 
 
 # ---------------- efectele unei tranzitii ----------------
@@ -457,8 +546,9 @@ def run_pipeline(es, p: PipelineConfig, *, now: datetime, root: Path, manifest: 
     trunc: dict = {}
     external = p.decision_source == "external"
     samples, info = B.labeled_info(es, p.id, p.decision_points_version)
-    report["labels"] = {"attack": sum(1 for s in samples if s.label == "attack"),
-                        "benign": sum(1 for s in samples if s.label == "benign")}
+    lc = label_counts(samples)
+    # Cheile vechi (attack = escalate, benign = drop) raman: le citesc paginile si soc-metrics.
+    report["labels"] = {"attack": lc["escalate"], "benign": lc["drop"], **lc}
     if info.get("skipped"):
         report["labels_skipped"] = info["skipped"]
     if info.get("truncated"):
@@ -530,8 +620,8 @@ def run_pipeline(es, p: PipelineConfig, *, now: datetime, root: Path, manifest: 
     else:
         changed = labels_changed(sh_art, samples)
     inp = ControllerInput(
-        pipeline=p.id, now=now, labels_attack=report["labels"]["attack"],
-        labels_benign=report["labels"]["benign"], candidate=cand, shadow=shadow, active=active,
+        pipeline=p.id, now=now, labels_attack=lc["escalate"], labels_benign=lc["drop"],
+        labels_investigate=lc["investigate"], candidate=cand, shadow=shadow, active=active,
         shadow_stats=sh_stats, active_stats=act_stats, shadow_validation_now=sh_val,
         regression_passed_for_shadow=bool(reg and reg.get("passed")),
         labels_changed_since_shadow=changed, shadow_hash_ok=sh_ok, thresholds=p.thresholds)
@@ -586,7 +676,8 @@ def _commit(m: dict, plans: list[dict], root: Path) -> list[Transition]:
                 M.upsert(m, old.model_copy(update={"validation": rec.validation,
                                                    "n_validation": rec.n_validation,
                                                    "labels_attack": rec.labels_attack,
-                                                   "labels_benign": rec.labels_benign}))
+                                                   "labels_benign": rec.labels_benign,
+                                                   "labels_investigate": rec.labels_investigate}))
         try:
             M.apply_transitions(m, plan["transitions"])
             applied += plan["transitions"]
@@ -642,12 +733,13 @@ def run(*, write: bool, train: bool = True, only: str | None = None, es=None, ro
 def on_human_label(pipeline: str, bucket_doc: dict, label: str, *, now: datetime | None = None,
                    root: Path | None = None, effects: Effects | None = None) -> list[Transition]:
     """Retrogradarea IMEDIATA, la votul omului (sau la decizia asteptata a unui administrator):
-    attack pe un grup pe care cascada l-a inchis cat timp modelul curent era activ -> activ -> umbra.
+    escalate SAU investigate (vechi: attack) pe un grup pe care cascada l-a inchis cat timp modelul
+    curent era activ -> activ -> umbra. Si pentru un vot in asteptarea aprobarii (directia sigura).
     Chemata din label_ui; nu ridica exceptii. Citirea, decizia si scrierea se fac sub lacatul
     manifestului, deci nu se pierde in fata rularii orare; garda de la 5 minute verifica oricum
     acelasi declansator (active_stats), daca apelul de aici esueaza."""
     try:
-        if label != "attack" or not bucket_doc.get("last_closed_at"):
+        if decision_value(label) not in ("escalate", "investigate") or not bucket_doc.get("last_closed_at"):
             return []
         root = root or M.models_dir()
         if not (root / "MANIFEST.json").exists():

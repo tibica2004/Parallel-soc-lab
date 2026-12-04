@@ -2,12 +2,17 @@
 
 Adevarul vine DOAR din etichete umane (consensul grupului sau ground_truth-ul cazului). Predictia:
 "inchis" (benign) daca cascada a inchis sau ar fi inchis cazul, altfel "attack" (escaladat).
+
+Faza 29 (etichete): eticheta umana e o decizie (escalate | drop | investigate; vechi attack | benign).
+In matricea binara de aici, pozitiv = orice NU e Drop (escalate SAU investigate: nu trebuia inchis),
+negativ = Drop. Matricea pe trei clase e core/feedback_stats.confusion3.
 """
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable
 
+from elasticlab.contracts.learning import decision_value
 from elasticlab.core import stats
 
 
@@ -22,14 +27,16 @@ def _f1(p: float | None, r: float | None) -> float | None:
 
 
 def confusion(rows: Iterable[tuple[str, bool]]) -> dict:
-    """rows: (eticheta umana attack|benign, inchis?). Matricea de confuzie si P/R/F1 pe fiecare
-    clasa: attack (pozitiv = escaladat) si benign (pozitiv = inchis)."""
+    """rows: (eticheta umana, inchis?). Matricea de confuzie si P/R/F1 pe fiecare clasa: "attack"
+    (= nu Drop: escalate sau investigate; pozitiv = escaladat) si "benign" (= Drop; pozitiv = inchis).
+    Cheile raman cele vechi (le citesc paginile si soc-metrics)."""
     tp = fp = fn = tn = 0
     for label, closed in rows:
-        if label == "attack":
+        d = decision_value(label)
+        if d in ("escalate", "investigate"):
             fn += int(closed)
             tp += int(not closed)
-        elif label == "benign":
+        elif d == "drop":
             tn += int(closed)
             fp += int(not closed)
     pa, ra = _r(tp, tp + fp), _r(tp, tp + fn)

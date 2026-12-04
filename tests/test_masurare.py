@@ -625,12 +625,13 @@ def _ctrl(bid, step, gt=None):
 def test_esantionul_de_control_nu_se_judeca_fata_de_consensul_care_l_a_provocat():
     b = {"B1": {"consensus": "benign"}, "B2": {"consensus": "benign"}, "B3": {"consensus": "attack"},
          "B4": {"consensus": "none"}}
+    # faza 29: documentele vechi (attack/benign) se citesc; eticheta intoarsa e decizia (escalate/drop)
     assert L.control_label(_ctrl("B1", "human_label"), b) is None            # circular: nejudecat
-    assert L.case_label(_ctrl("B1", "human_label"), b) == "benign"           # (vechea masuratoare)
-    assert L.control_label(_ctrl("B1", "human_label", gt="benign"), b) == "benign"   # eticheta CAZULUI
-    assert L.control_label(_ctrl("B1", "human_label", gt="attack"), b) == "attack"
-    assert L.control_label(_ctrl("B3", "human_label"), b) == "attack"        # consens schimbat dupa
-    assert L.control_label(_ctrl("B2", "model"), b) == "benign"              # pasul 3: independent
+    assert L.case_label(_ctrl("B1", "human_label"), b) == "drop"             # (vechea masuratoare)
+    assert L.control_label(_ctrl("B1", "human_label", gt="benign"), b) == "drop"     # eticheta CAZULUI
+    assert L.control_label(_ctrl("B1", "human_label", gt="attack"), b) == "escalate"
+    assert L.control_label(_ctrl("B3", "human_label"), b) == "escalate"      # consens schimbat dupa
+    assert L.control_label(_ctrl("B2", "model"), b) == "drop"                # pasul 3: independent
     assert L.control_label(_ctrl("B4", "model"), b) is None
     rows = ([_ctrl("B1", "human_label")] * 6 + [_ctrl("B1", "human_label", gt="benign")]
             + [_ctrl("B2", "model")] * 4 + [_ctrl("B4", "model")] * 3

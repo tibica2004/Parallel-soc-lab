@@ -36,6 +36,10 @@ deciziei, decizia asteptata pusa de un administrator (LABEL_UI_ADMINS="nume,nume
 "operator" e administrator) si API-ul cu aceleasi cai ca al Arcanna (/api/v1/jobs..., /api/v2/metrics/job).
 Antrenarea prin API cere ca numele tokenului sa fie in LABEL_UI_ADMINS; revenirea NU e expusa prin API.
 
+Faza 29 (etichete, docs/pasi/pas-29-etichete.md): pe grup omul alege Escalate / Drop / Investigate
+(attack / benign raman acceptate, si in API); FEEDBACK_APPROVAL=on|off (implicit off): cu on, votul
+asteapta aprobarea unui administrator (alt om decat votantul) in /approvals (apps/label_ui_approvals.py).
+
     source env.sh   # LABEL_UI_PASSWORD trebuie sa existe acolo
     python3 label_ui.py                       # LABEL_UI_HOST:8088 (es-node-1)
     python3 label_ui.py --host 127.0.0.1      # doar local
@@ -76,7 +80,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
-from elasticlab.contracts.learning import ModelState
+from elasticlab.contracts.learning import DECISIONS, ModelState, decision_value, is_drop, model_decision_label
 from elasticlab.core import classifier
 from elasticlab.core import feedback_stats as FS
 from elasticlab.core import pipelines as PL
@@ -125,8 +129,8 @@ TRAIN_LOCK_WAIT_S = 5
 
 STATUSES = ("unlabeled", "labeled", "all")
 SOURCES = ("all", "fast", "hunt")
-CONSENSUS = ("attack", "benign", "tie", "none")
-VIEW_CONSENSUS = {"queue": ("none", "tie"), "decided": ("attack", "benign")}
+CONSENSUS = ("escalate", "drop", "investigate", "tie", "none")          # faza 29 (etichete)
+VIEW_CONSENSUS = {"queue": ("none", "tie"), "decided": ("escalate", "drop", "investigate")}
 UNSAFE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 
 SECURITY_HEADERS = {
@@ -265,6 +269,18 @@ def _truthy(v: str | None) -> bool:
     return (v or "").strip().lower() in ("1", "true", "yes", "da", "on")
 
 
+def parse_feedback_approval(raw: str | None) -> bool:
+    """FEEDBACK_APPROVAL=off|on (faza 29). Lipsa sau gol = off (comportamentul de dinainte). Orice
+    alta valoare opreste pornirea: o greseala de tastare nu are voie sa lase voturile sa conteze
+    fara aprobare cand omul a vrut-o pornita (si nici invers)."""
+    v = (raw or "").strip().lower()
+    if v in ("", "off"):
+        return False
+    if v == "on":
+        return True
+    raise ConfigError("FEEDBACK_APPROVAL accepta doar off sau on")
+
+
 def _minutes_per_case(env=None) -> float:
     try:
         v = float((env if env is not None else os.environ).get("SOC_MINUTES_PER_CASE") or DEFAULT_MINUTES_PER_CASE)
@@ -354,16 +370,23 @@ def clean_bucket(d) -> dict:
     d["bucket_id"] = str(d.get("bucket_id") or "")
     d["pipeline"] = str(d.get("pipeline") or "")
     d["values"] = d["values"] if isinstance(d.get("values"), dict) else {}
-    for k in ("count", "cascade_closed", "control_samples", "votes_attack", "votes_benign"):
+    for k in ("count", "cascade_closed", "control_samples", "votes_attack", "votes_benign", "pending_votes"):
         d[k] = _int(d.get(k))
+    # faza 29 (etichete): numaratoarea pe decizii; documentele vechi au doar attack / benign
+    d["votes_escalate"] = _int(d.get("votes_escalate", d["votes_attack"]))
+    d["votes_drop"] = _int(d.get("votes_drop", d["votes_benign"]))
+    d["votes_investigate"] = _int(d.get("votes_investigate"))
     for k in ("votes", "examples"):
         d[k] = [x for x in (d.get(k) if isinstance(d.get(k), list) else []) if isinstance(x, dict)]
+    d["votes"] = [{**x, "label": decision_value(x.get("label")) or x.get("label")} for x in d["votes"]]
     for k in ("system", "tier2_summary", "override"):
         d[k] = dict(d[k]) if isinstance(d.get(k), dict) else None
     if d["system"] is not None:
         conf = d["system"].get("confidence")
         d["system"]["confidence"] = conf if isinstance(conf, (int, float)) and not isinstance(conf, bool) else None
-    d["consensus"] = d.get("consensus") if d.get("consensus") in CONSENSUS else "none"
+    d["consensus"] = FS.consensus_label(d)            # attack / benign din documentele vechi -> decizii
+    d["consensus_votes"] = FS.consensus_label({"consensus": d.get("consensus_votes")}) \
+        if d.get("consensus_votes") is not None else None
     return d
 
 
@@ -391,7 +414,8 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
                on_attack_label=None, train=None, admins: set[str] | None = None,
                pipelines_cfg=None, models_root: Path | None = None, rollback=None,
                minutes_per_case: float | None = None, https_only: bool | None = None,
-               origins: set[str] | None = None, cases_es=None) -> FastAPI:
+               origins: set[str] | None = None, cases_es=None,
+               feedback_approval: bool | None = None) -> FastAPI:
     if users is None:
         users = parse_users(os.environ.get("LABEL_UI_USERS"))       # ConfigError la orice intrare gresita
     else:
@@ -412,6 +436,9 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
         raise ConfigError(f"LABEL_UI_PASSWORD lipseste sau are sub {MIN_PASSWORD_LEN} caractere "
                           "(si LABEL_UI_USERS nu e setata)")
     https_only = https_only if https_only is not None else _truthy(os.environ.get("LABEL_UI_HTTPS"))
+    # faza 29 (etichete): aprobarea feedback-ului
+    feedback_approval = (feedback_approval if feedback_approval is not None
+                         else parse_feedback_approval(os.environ.get("FEEDBACK_APPROVAL")))
     origins = origins if origins is not None else parse_origins(os.environ.get("LABEL_UI_ORIGINS"))
     es = es or _writer()
     # Grupurile (soc-buckets): cheia de invatare; fara ea, paginile de grupuri arata ca lipsesc.
@@ -539,7 +566,8 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
         authed = _authed(request)
         ctx.update(view=view, csrf=request.session.get("csrf", "") if authed else "",
                    user=request.session.get("user") if authed else None,
-                   is_admin=authed and request.session.get("user") in admins)
+                   is_admin=authed and request.session.get("user") in admins,
+                   approval_on=feedback_approval)       # faza 29 (etichete)
         return templates.TemplateResponse(request, "label_ui.html", ctx, status_code=status_code)
 
     def _to_login() -> RedirectResponse:
@@ -866,7 +894,8 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
             try:
                 # refresh="wait_for" doar la ultimul grup: un refresh le face vizibile pe toate
                 # (200 de grupuri votate odata nu asteapta 200 de secunde)
-                doc = W.add_bucket_vote(les, bid, build_bucket_vote(user, lab.label, lab.notes, now),
+                doc = W.add_bucket_vote(les, bid, build_bucket_vote(user, lab.label, lab.notes, now,
+                                                                    pending=feedback_approval),
                                         refresh=W.HUMAN_REFRESH if i == len(lab.bucket_ids) - 1 else None)
             except Exception:  # noqa: BLE001 — ES cazut, prea multe conflicte, document stricat
                 log.exception("votul pe grupul %s nu a putut fi scris", bid)
@@ -877,10 +906,10 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
                 continue
             done.append(bid)
             _remember(doc)
-            if lab.label == "attack":
-                try:   # retrogradarea imediata: attack pe un grup inchis de cascada
+            if not is_drop(lab.label):
+                try:   # retrogradarea imediata: escalate/investigate pe un grup inchis de cascada (si in asteptare)
                     with model_lock:
-                        on_attack_label(doc.get("pipeline"), doc, "attack")
+                        on_attack_label(doc.get("pipeline"), doc, lab.label.value)
                     _touch(None)
                 except Exception:  # noqa: BLE001 — votul e scris; controlorul il prinde si la ora
                     log.exception("retrogradarea imediata a esuat pe grupul %s", bid)
@@ -989,11 +1018,23 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
         active = M.in_state(manifest, p.id, ModelState.ACTIVE)
         shadow = M.in_state(manifest, p.id, ModelState.SHADOW)
         models = sorted(M.records(manifest, p.id), key=lambda r: (r.trained_at, r.model_hash), reverse=True)
+        # faza 29 (etichete): 3 decizii; documentele cascade_metrics vechi au doar attack / benign
+        dec = casc.get("decisions") if isinstance(casc.get("decisions"), dict) else (
+            m.get("decisions") if isinstance(m.get("decisions"), dict) else None)
+        dprec = m.get("decision_precision") if isinstance(m.get("decision_precision"), dict) else {}
+        dprec = dprec.get("all") if isinstance(dprec.get("all"), dict) else None
+        if dec and isinstance(dec.get("per_class"), dict):
+            per_class = {k: dec["per_class"].get(k) if isinstance(dec["per_class"].get(k), dict) else {} for k in DECISIONS}
+            pc_keys = list(DECISIONS)
+        else:
+            per_class = {k: casc.get(k) if isinstance(casc.get(k), dict) else {} for k in ("attack", "benign")}
+            pc_keys = ["attack", "benign"]
         return {"p": p, "error": error, "truncated": truncated, "list_fetch": limit, "total_buckets": total,
                 "cov": cov, "cc": FS.changed_confirmed(docs),
                 "agreement": FS.agreement_distribution(docs), "analysts": FS.analysts(docs),
                 "metrics": m or None, "matrix": matrix,
-                "per_class": {k: casc.get(k) if isinstance(casc.get(k), dict) else {} for k in ("attack", "benign")},
+                "per_class": per_class, "per_class_keys": pc_keys, "decisions": dec,
+                "drop_precision": dprec if pc_keys == list(DECISIONS) else None,
                 "accuracy": acc, "steps": m.get("steps") if isinstance(m.get("steps"), dict) else {},
                 "blockers": m.get("blockers") if isinstance(m.get("blockers"), list) else None,
                 "retrain_blockers": FS.retrain_blockers(docs, kb),
@@ -1177,7 +1218,7 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
             return _bad_csrf(request)
         if not _is_admin(request):
             return _error(request, 403, "Doar administratorii pot pune decizia asteptata.")
-        if not _bid_ok(bucket_id) or label not in ("attack", "benign", "clear"):
+        if not _bid_ok(bucket_id) or (label != "clear" and decision_value(label) is None):
             return _error(request, 400, "Eticheta invalida.")
         now = datetime.now(timezone.utc)
         try:
@@ -1194,10 +1235,10 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
         if doc is None:
             return _notfound(request, "Grupul")
         _remember(doc)
-        if label == "attack":
+        if label != "clear" and not is_drop(label):
             try:   # aceeasi retrogradare imediata ca la vot
                 with model_lock:
-                    on_attack_label(doc.get("pipeline"), doc, "attack")
+                    on_attack_label(doc.get("pipeline"), doc, decision_value(label))
                 _touch(None)
             except Exception:  # noqa: BLE001
                 log.exception("retrogradarea imediata a esuat pe grupul %s", bucket_id)
@@ -1221,7 +1262,7 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
         try:
             lab = BucketLabelInput(bucket_ids=[bucket_id], label=label, notes=notes)
         except ValidationError:
-            return _error(request, 400, "Eticheta invalida (attack sau benign; nota de cel mult 500 de "
+            return _error(request, 400, "Eticheta invalida (escalate, drop sau investigate; nota de cel mult 500 de "
                                         "caractere, fara caractere de control).")
         done, _missing, failed = _vote(_user(request), lab)
         if failed:
@@ -1247,7 +1288,7 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
             lab = BucketLabelInput(bucket_ids=ids, label=str(form.get("label") or ""),
                                    notes=str(form.get("notes") or ""))
         except ValidationError:
-            return _error(request, 400, "Eticheta invalida (attack sau benign; cel mult 200 de grupuri; nota "
+            return _error(request, 400, "Eticheta invalida (escalate, drop sau investigate; cel mult 200 de grupuri; nota "
                                         "de cel mult 500 de caractere, fara caractere de control).")
         user = _user(request)
         # Votul e sincron si poate dura (200 de grupuri = 400 de apeluri ES): in firul de lucru,
@@ -1305,7 +1346,8 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
         except Exception:
             return JSONResponse({"error": "cerere invalida"}, status_code=400)
         done, missing, failed = await run_in_threadpool(_vote, user, lab)
-        return JSONResponse({"voted": done, "missing": missing, "failed": failed, "user": user},
+        return JSONResponse({"voted": done, "missing": missing, "failed": failed, "user": user,
+                             "label": lab.label.value, "approval": "pending" if feedback_approval else None},
                             status_code=503 if failed and not done else 200)
 
     @app.post("/api/train")
@@ -1331,7 +1373,10 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
             return JSONResponse({"error": "grup inexistent"}, status_code=404)
         return JSONResponse(jsonable_encoder({k: doc.get(k) for k in (
             "bucket_id", "pipeline", "dp_version", "values", "count", "first_seen", "last_seen",
-            "consensus", "votes_attack", "votes_benign", "system", "cascade_closed", "control_samples")}))
+            "consensus", "votes_attack", "votes_benign", "system", "cascade_closed", "control_samples")}
+            # faza 29 (etichete): decizia finala si numaratoarea pe decizii, si pentru documentele vechi
+            | {k: clean_bucket(doc)[k] for k in ("consensus", "votes_escalate", "votes_drop",
+                                                 "votes_investigate", "pending_votes")}))
 
     # ---------------- faza 27: API cu aceleasi cai ca al Arcanna (job = pipeline) ----------------
     # Feedback-ul e pe GRUP (unitatea de decizie), iar omul e cel al tokenului, nu un camp din cerere.
@@ -1391,7 +1436,9 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
         _rec, art = _current_model(_manifest(), doc["pipeline"])
         return jsonable_encoder({
             "job_id": doc["pipeline"], "bucket_id": doc["bucket_id"],
-            "result": sysv.get("decision"), "result_label": sysv.get("decision"),
+            # faza 29 (etichete): decizia sistemului in cuvintele omului (escalate | drop | investigate)
+            "result": model_decision_label(sysv.get("decision")),
+            "result_label": model_decision_label(sysv.get("decision")),
             "confidence_score": sysv.get("confidence"), "outlier": sysv.get("outlier"),
             "bucket_state": FS.bucket_state(doc, FS.kb_of(art)), "consensus": doc["consensus"],
             "agreement_score": FS.agreement_score(doc["votes"]),
@@ -1421,7 +1468,9 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
             return JSONResponse({"error": "grup inexistent"}, status_code=404)
         done, _missing, failed = await run_in_threadpool(_vote, user, lab)
         return JSONResponse({"status": "ok" if done else "error" if failed else "missing", "user": user,
-                             "bucket_id": bucket_id}, status_code=503 if failed else 200)
+                             "bucket_id": bucket_id, "feedback": lab.label.value,
+                             "approval": "pending" if feedback_approval else None},
+                            status_code=503 if failed else 200)
 
     @app.post("/api/v2/metrics/job")
     async def api_metrics_job(request: Request):
@@ -1439,6 +1488,7 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
         return JSONResponse(jsonable_encoder({
             "job_id": p.id, "confusion_matrix": o["matrix"], "overall_accuracy": o["accuracy"],
             "metrics_per_decision": pc, "time_saved_minutes": o["time_saved"],
+            "decision_precision": o["drop_precision"],          # faza 29: precizie + limita Wilson pe decizie
             "active_model_id": o["active"].model_hash if o["active"] else None,
             "all_model_ids": [r.model_hash for r in o["models"]],
             "total_events": o["cov"]["alerts"], "total_buckets": o["cov"]["buckets"],
@@ -1449,6 +1499,15 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
             "confirmed_decisions": o["cc"]["confirmed"], "changed_decisions": o["cc"]["changed"],
             "bucket_states": o["cov"]["states"], "agreement_score_mean": o["agreement"]["mean"],
             "metrics_at": (o["metrics"] or {}).get("@timestamp")}))
+
+    # faza 29 (etichete): coada de aprobare a feedback-ului, in modulul ei
+    from types import SimpleNamespace
+
+    from elasticlab.apps import label_ui_approvals
+    label_ui_approvals.register(app, SimpleNamespace(
+        authed=_authed, csrf_ok=_csrf_ok, render=_render, error=_error, bad_csrf=_bad_csrf,
+        to_login=_to_login, notfound=_notfound, user=_user, is_admin=_is_admin, bid_ok=_bid_ok,
+        remember=_remember, les=lambda: les, approval_on=feedback_approval, log=log))
 
     app.state.throttle = throttle        # pentru teste: memoria limitatorului e marginita
     return app

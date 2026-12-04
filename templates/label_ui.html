@@ -31,6 +31,7 @@
   .wrap { overflow-x:auto; }
   .pill { display:inline-block; padding:1px 8px; border-radius:10px; border:1px solid var(--line); font-size:12px; }
   .malicious, .attack, .TP, .FN { color:var(--atk); } .benign, .TN { color:var(--ben); }
+  .escalate { color:var(--atk); } .drop { color:var(--ben); } .investigate { color:var(--acc); }
   .filters a { margin-right:10px; display:inline-block; padding:3px 0; }
   .filters a.on { font-weight:700; text-decoration:none; color:var(--fg); }
   dl { display:grid; grid-template-columns:minmax(120px,220px) 1fr; gap:4px 12px; margin:0; }
@@ -42,6 +43,7 @@
   button { font:inherit; padding:8px 16px; border-radius:6px; border:1px solid var(--line);
            background:var(--card); color:var(--fg); cursor:pointer; }
   button.atk { border-color:var(--atk); color:var(--atk); } button.ben { border-color:var(--ben); color:var(--ben); }
+  button.inv { border-color:var(--acc); color:var(--acc); }
   input, select, textarea { font:inherit; padding:8px; border:1px solid var(--line); border-radius:6px;
                             background:var(--card); color:var(--fg); max-width:100%; }
   input[type=password], input[name=username] { width:100%; max-width:320px; }
@@ -91,12 +93,14 @@
   </div>
 
 {% else %}
+  {% set sys_ro = {"benign": "drop", "attack": "escalate", "investigate": "investigate", "uncertain": "nedecis"} %}
   <header>
     <nav aria-label="Meniu">
       <h1><a href="/">SOC · etichetare</a></h1>
       <a href="/pipelines">pipeline-uri</a>
       <a href="/buckets">feedback</a>
       <a href="/cases">cazuri</a>
+      {% if is_admin %}<a href="/approvals">aprobari</a>{% endif %}
       {% if user %}<span class="mut">{{ user }}{% if is_admin %} (administrator){% endif %}</span>{% endif %}
     </nav>
     {% if user %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}">
@@ -118,8 +122,8 @@
         Verdictul sistemului NU apare aici: se vede doar dupa votul tau, in pagina grupului. -#}
     {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
     {% if model_error %}<p class="err" role="alert">{{ model_error }}</p>{% endif %}
-    {% if err == "nimic" %}<p class="err" role="alert">Niciun grup bifat: bifeaza cel putin unul inainte de a apasa Atac sau Benign.</p>{% endif %}
-    {% if flash %}<p class="{{ 'err' if flash.failed else 'ok' }}" role="status">Voturi inregistrate: {{ flash.done }}{% if flash.missing %} · grupuri care nu mai exista: {{ flash.missing }}{% endif %}{% if flash.failed %} · NESCRISE (reincearca): {{ flash.failed }}{% endif %}</p>{% endif %}
+    {% if err == "nimic" %}<p class="err" role="alert">Niciun grup bifat: bifeaza cel putin unul inainte de a apasa Escalate, Drop sau Investigate.</p>{% endif %}
+    {% if flash %}<p class="{{ 'err' if flash.failed else 'ok' }}" role="status">Voturi inregistrate: {{ flash.done }}{% if approval_on %} (asteapta aprobarea unui administrator){% endif %}{% if flash.missing %} · grupuri care nu mai exista: {{ flash.missing }}{% endif %}{% if flash.failed %} · NESCRISE (reincearca): {{ flash.failed }}{% endif %}</p>{% endif %}
     {% set labels_ro = {"new": "nou", "analyzed": "analizat", "in_kb": "in baza de cunostinte", "analyzed_with_updates": "analizat, cu schimbari"} %}
     {% set qs = ("&pipeline=" ~ pipeline) if pipeline else "" %}
     <p class="filters">
@@ -129,7 +133,9 @@
     </p>
     <p class="mut">{% if view_name == "queue" %}Grupuri fara decizie finala, in ordinea data de cod (cele mai incerte si mai frecvente primele).
       {% else %}Cele mai recente primele. Decizia sistemului apare doar pe grupurile pe care ai votat deja.{% endif %}
-      Eticheta ta se aplica GRUPULUI, nu alertelor din el; mai multi oameni = vot majoritar, egalitatea nu intra la antrenare.</p>
+      Eticheta ta se aplica GRUPULUI, nu alertelor din el; mai multi oameni = vot majoritar, egalitatea nu intra la antrenare.
+      Drop = fals pozitiv, se poate inchide · Escalate = amenintare reala, la om cu prioritate · Investigate = neclar, cere investigatie (nu se inchide niciodata automat).
+      {% if approval_on %}Aprobarea feedback-ului e pornita: votul tau conteaza dupa ce il aproba un administrator.{% endif %}</p>
     <form method="post" action="/buckets/label">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <div class="wrap"><table class="tbl">
@@ -142,11 +148,11 @@
           <td>{% for k, v in r["values"].items() %}<span class="pill">{{ k }}={{ v }}</span> {% else %}<span class="mut">—</span>{% endfor %}</td>
           <td class="num">{{ r.count }}</td>
           <td class="nowrap">{{ r.first_seen|cut(16) or "—" }}<br>{{ r.last_seen|cut(16) or "—" }}</td>
-          <td>{{ r.votes | length }}{% if r.consensus == "tie" %} <span class="pill">egalitate</span>{% endif %}
+          <td>{{ r.votes | length }}{% if r.consensus == "tie" %} <span class="pill">egalitate</span>{% endif %}{% if r.pending_votes %} <span class="pill">{{ r.pending_votes }} in asteptare</span>{% endif %}
               {% if r._ags is not none and r.votes | length > 1 %}<br><span class="mut">acord {{ "%.0f"|format(r._ags * 100) }}%</span>{% endif %}</td>
           <td><span class="pill st-{{ r._state }}">{{ labels_ro.get(r._state, r._state) }}</span></td>
-          <td>{% if r.consensus in ("attack", "benign") %}<span class="{{ r.consensus }}">{{ r.consensus }}</span>{% if r.override %} <span class="pill">asteptata</span>{% endif %}{% else %}<span class="mut">—</span>{% endif %}</td>
-          <td>{% if r._voted and r.system and r.system.decision %}<span class="{{ r.system.decision }}">{{ r.system.decision }}</span> / {{ r.system.confidence if r.system.confidence is not none else "—" }}{% if r.system.outlier %} <span class="pill">outlier</span>{% endif %}
+          <td>{% if r.consensus in ("escalate", "drop", "investigate") %}<span class="{{ r.consensus }}">{{ r.consensus }}</span>{% if r.override %} <span class="pill">asteptata</span>{% endif %}{% else %}<span class="mut">—</span>{% endif %}</td>
+          <td>{% if r._voted and r.system and r.system.decision %}{% set sd = sys_ro.get(r.system.decision, r.system.decision) %}<span class="{{ sd }}">{{ sd }}</span> / {{ r.system.confidence if r.system.confidence is not none else "—" }}{% if r.system.outlier %} <span class="pill">outlier</span>{% endif %}
               {% elif r._voted %}<span class="mut">nedecis</span>{% else %}<span class="mut">ascuns</span>{% endif %}</td>
         </tr>
         {% else %}<tr><td colspan="10" class="mut">{% if view_name == "queue" %}Niciun grup de etichetat{% else %}Niciun grup{% endif %}{% if page %} pe aceasta pagina{% endif %}.</td></tr>
@@ -161,14 +167,15 @@
       <input type="hidden" name="view" value="{{ view_name }}"><input type="hidden" name="pipeline" value="{{ pipeline }}"><input type="hidden" name="page" value="{{ page }}">
       <p><label>Note (optional, max 500)<br><textarea name="notes" maxlength="500"></textarea></label></p>
       <div class="btns">
-        <button class="atk" type="submit" name="label" value="attack">Atac (grupurile bifate)</button>
-        <button class="ben" type="submit" name="label" value="benign">Benign (grupurile bifate)</button>
+        <button class="atk" type="submit" name="label" value="escalate">Escalate (grupurile bifate)</button>
+        <button class="ben" type="submit" name="label" value="drop">Drop (grupurile bifate)</button>
+        <button class="inv" type="submit" name="label" value="investigate">Investigate (grupurile bifate)</button>
       </div>
       {% endif %}
     </form>
 
   {% elif view == "bucket" %}
-    {% set cons_ro = {"attack": "attack", "benign": "benign", "tie": "egalitate", "none": "fara decizie"} %}
+    {% set cons_ro = {"escalate": "escalate", "drop": "drop", "investigate": "investigate", "tie": "egalitate", "none": "fara decizie"} %}
     <p><a href="/buckets">← coada de grupuri</a></p>
     {% if prev %}<p class="ok" role="status">Votul tau pe grupul {{ prev|cut(9) }} a fost inregistrat ·
       <a href="/b/{{ prev }}">vezi ce a decis sistemul acolo</a>. Mai jos e urmatorul grup din coada.</p>{% endif %}
@@ -207,12 +214,15 @@
     <div class="card">
       {% if voted %}<p class="mut">Ai votat deja; un vot nou il inlocuieste pe al tau (istoricul ramane).</p>
       {% else %}<p class="mut">Decizia sistemului pe acest grup apare abia dupa votul tau.</p>{% endif %}
+      <p class="mut">Drop = fals pozitiv, se poate inchide · Escalate = amenintare reala, la om cu prioritate · Investigate = neclar, cere investigatie (nu se inchide niciodata automat).
+        {% if approval_on %}Votul tau conteaza dupa ce il aproba un administrator.{% endif %}</p>
       <form class="lab" method="post" action="/b/{{ b.bucket_id }}/label">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <label>Note (optional, max 500)<br><textarea name="notes" maxlength="500"></textarea></label>
         <div class="btns">
-          <button class="atk" type="submit" name="label" value="attack">Atac</button>
-          <button class="ben" type="submit" name="label" value="benign">Benign</button>
+          <button class="atk" type="submit" name="label" value="escalate">Escalate</button>
+          <button class="ben" type="submit" name="label" value="drop">Drop</button>
+          <button class="inv" type="submit" name="label" value="investigate">Investigate</button>
         </div>
       </form>
     </div>
@@ -220,15 +230,15 @@
     {% if voted %}
     <h2>Ce a decis sistemul</h2>
     <div class="card">
-      <p>Decizia finala: <b class="{{ b.consensus }}">{{ cons_ro.get(b.consensus, b.consensus) }}</b> ({{ b.votes_attack }} attack / {{ b.votes_benign }} benign{% if ags is not none %}, acord intre analisti {{ "%.0f"|format(ags * 100) }}%{% endif %})
+      <p>Decizia finala: <b class="{{ b.consensus }}">{{ cons_ro.get(b.consensus, b.consensus) }}</b> ({{ b.votes_escalate }} escalate / {{ b.votes_drop }} drop / {{ b.votes_investigate }} investigate{% if b.pending_votes %}; {{ b.pending_votes }} in asteptarea aprobarii{% endif %}{% if ags is not none %}, acord intre analisti {{ "%.0f"|format(ags * 100) }}%{% endif %})
         {% if b.override %}· <span class="pill">decizie asteptata</span> pusa de {{ b.override.user }} la {{ b.override.at|cut(16) }}{% if b.consensus_votes and b.consensus_votes != b.consensus %} (votul majoritar: {{ b.consensus_votes }}){% endif %}{% endif %}
         · inchis de cascada de {{ b.cascade_closed }} ori · esantion de control: {{ b.control_samples }}</p>
       {% if system %}<dl>
         <dt>Pasul cascadei</dt><dd>{{ system.step or "—" }} (mod {{ system.mode or "—" }}){% if system.applied %} · a inchis{% elif system.would_close %} · ar fi inchis{% endif %}</dd>
-        <dt>Model</dt><dd>{{ system.decision or "—" }} / {{ system.confidence if system.confidence is not none else "—" }}
+        <dt>Model</dt><dd>{{ sys_ro.get(system.decision, system.decision) if system.decision else "—" }} / {{ system.confidence if system.confidence is not none else "—" }}
           {% if system.outlier %}<span class="pill">outlier</span>{% endif %} <span class="mut">{{ system.model_hash|cut(12) }} {{ system.model_state or "" }}</span></dd>
       </dl>{% else %}<p class="mut">Sistemul nu a inregistrat nicio decizie pe acest grup.</p>{% endif %}
-      {% if votes %}<p class="mut">Istoricul feedback-ului:</p><ul>{% for v in votes %}<li>{{ v.user }}: <span class="{{ v.label }}">{{ v.label }}</span> · {{ v.at|cut(16) }}{% if v.notes %} · <span class="untrusted">{{ v.notes }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
+      {% if votes %}<p class="mut">Istoricul feedback-ului:</p><ul>{% for v in votes %}<li>{{ v.user }}: <span class="{{ v.label }}">{{ v.label }}</span> · {{ v.at|cut(16) }}{% if v.approval %} · <span class="pill">{{ {"pending": "in asteptare", "approved": "aprobat", "rejected": "respins"}.get(v.approval, v.approval) }}</span>{% if v.reviewed_by %} <span class="mut">de {{ v.reviewed_by }} la {{ v.reviewed_at|cut(16) }}</span>{% endif %}{% endif %}{% if v.notes %} · <span class="untrusted">{{ v.notes }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
       {% if b.override and b.override.notes %}<p class="mut">Nota deciziei asteptate: <span class="untrusted">{{ b.override.notes }}</span></p>{% endif %}
     </div>
 
@@ -236,14 +246,15 @@
     <div class="card">
       {% if explain %}
         <p class="mut">Modelul curent ({{ model.model_hash|cut(12) }}, {{ model.state.value }}) pe valorile acestui grup:
-          <b class="{{ explain.decision.value }}">{{ explain.decision.value }}</b> / {{ explain.confidence }}
+          {% set ed = sys_ro.get(explain.decision.value, explain.decision.value) %}<b class="{{ ed }}">{{ ed }}</b> / {{ explain.confidence }}
+          {% if explain.p_classes %} · {% for k, pv in explain.p_classes.items() %}<span class="{{ k }}">{{ k }} {{ "%.0f"|format(pv * 100) }}%</span> {% endfor %}{% endif %}
           {% if explain.outlier %}<span class="pill">outlier</span>{% endif %}
           {% if explain.unseen_values %} · {{ explain.unseen_values }} valori nevazute la antrenare{% endif %}</p>
         <div class="wrap"><table class="tbl">
           <tr><th>Punct de decizie</th><th>Valoare</th><th class="num">Greutate</th><th>Impinge spre</th></tr>
           {% for c in explain.contributions %}
           <tr><td>{{ c.decision_point }}</td><td>{{ c.value }}</td><td class="num">{{ "%+.2f"|format(c.weight) }}</td>
-              <td>{% if c.weight > 0.05 %}<span class="attack">attack</span>{% elif c.weight < -0.05 %}<span class="benign">benign</span>{% else %}<span class="mut">neutru</span>{% endif %}</td></tr>
+              <td>{% if c.weight > 0.05 %}<span class="escalate">escalate / investigate</span>{% elif c.weight < -0.05 %}<span class="drop">drop</span>{% else %}<span class="mut">neutru</span>{% endif %}</td></tr>
           {% endfor %}
         </table></div>
         <p class="mut">Cele mai apropiate grupuri din baza de cunostinte:</p>
@@ -260,8 +271,9 @@
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <label>Nota (optional, max 500)<br><textarea name="notes" maxlength="500"></textarea></label>
         <div class="btns">
-          <button class="atk" type="submit" name="label" value="attack">Decizia asteptata: atac</button>
-          <button class="ben" type="submit" name="label" value="benign">Decizia asteptata: benign</button>
+          <button class="atk" type="submit" name="label" value="escalate">Decizia asteptata: escalate</button>
+          <button class="ben" type="submit" name="label" value="drop">Decizia asteptata: drop</button>
+          <button class="inv" type="submit" name="label" value="investigate">Decizia asteptata: investigate</button>
           {% if b.override %}<button type="submit" name="label" value="clear">Scoate decizia asteptata</button>{% endif %}
         </div>
       </form>
@@ -276,14 +288,14 @@
       Cifrele se recalculeaza cel mult o data la 30 de secunde; votul tau le actualizeaza pe loc.</p>
     <div class="wrap"><table class="tbl">
       <tr><th>Pipeline</th><th>Stare model</th><th class="num">Grupuri</th><th class="num">Alerte</th><th class="num">Cu decizie</th>
-          <th class="num">Attack / benign</th><th class="num">In baza de cunostinte</th><th class="num">Acuratete</th><th class="num">Timp economisit</th></tr>
+          <th class="num">Escalate / drop / investigate</th><th class="num">In baza de cunostinte</th><th class="num">Acuratete</th><th class="num">Timp economisit</th></tr>
       {% for o in rows %}
       <tr>
         <td><a href="/p/{{ o.p.id }}">{{ o.p.id }}</a><br><span class="mut">{{ o.p.description }}</span></td>
         <td><span class="pill">{{ o.status }}</span>{% if o.mode %} <span class="mut">cascada {{ o.mode }}</span>{% endif %}</td>
         <td class="num">{{ o.cov.buckets }}{% if o.truncated %}+{% endif %}</td><td class="num">{{ o.cov.alerts }}</td>
         <td class="num">{{ o.cov.decided }}{% if o.cov.coverage is not none %} <span class="mut">({{ "%.0f"|format(o.cov.coverage * 100) }}%)</span>{% endif %}</td>
-        <td class="num"><span class="attack">{{ o.cov.labels.attack }}</span> / <span class="benign">{{ o.cov.labels.benign }}</span></td>
+        <td class="num"><span class="escalate">{{ o.cov.labels.escalate }}</span> / <span class="drop">{{ o.cov.labels.drop }}</span> / <span class="investigate">{{ o.cov.labels.investigate }}</span>{% if o.cov.pending_votes %}<br><span class="mut">{{ o.cov.pending_votes }} voturi in asteptare</span>{% endif %}</td>
         <td class="num">{{ o.kb_size }}</td>
         <td class="num">{% if o.accuracy is not none %}{{ "%.0f"|format(o.accuracy * 100) }}%{% else %}<span class="mut">—</span>{% endif %}</td>
         <td class="num nowrap">{{ o.time_saved }} min</td>
@@ -320,16 +332,25 @@
         <p class="mut">Ultimul calcul al buclei de invatare: {{ o.metrics["@timestamp"]|cut(16) or "—" }} UTC · {{ o.metrics.cases if o.metrics.cases is defined else "—" }} cazuri in 30 de zile.
           Adevarul vine doar din etichete umane; "inchis" = cascada a inchis sau ar fi inchis cazul.</p>
         <div class="wrap"><table class="tbl">
-          <tr><th></th><th class="num">sistem: escaladat</th><th class="num">sistem: inchis</th></tr>
-          <tr><th>om: attack</th><td class="num">{{ o.matrix.tp or 0 }}</td><td class="num attack">{{ o.matrix.fn or 0 }}</td></tr>
-          <tr><th>om: benign</th><td class="num">{{ o.matrix.fp or 0 }}</td><td class="num">{{ o.matrix.tn or 0 }}</td></tr>
+          <tr><th>Cascada</th><th class="num">sistem: escaladat</th><th class="num">sistem: inchis</th></tr>
+          <tr><th>om: escalate / investigate</th><td class="num">{{ o.matrix.tp or 0 }}</td><td class="num attack">{{ o.matrix.fn or 0 }}</td></tr>
+          <tr><th>om: drop</th><td class="num">{{ o.matrix.fp or 0 }}</td><td class="num">{{ o.matrix.tn or 0 }}</td></tr>
         </table></div>
+        {% if o.decisions %}
+        <p class="mut">Pe trei decizii: decizia sistemului = cascada (inchis / motiv) sau, la pasul 4, verdictul scris (benign inchis = drop, undetermined sau benign escaladat = investigate, suspicious / malicious = escalate).</p>
         <div class="wrap"><table class="tbl">
-          <tr><th>Clasa</th><th class="num">Precizie</th><th class="num">Recall</th><th class="num">F1</th><th class="num">Cazuri</th></tr>
-          {% for k in ["attack", "benign"] %}{% set c = o.per_class[k] or {} %}
+          <tr><th></th>{% for k in ["escalate", "drop", "investigate"] %}<th class="num">sistem: {{ k }}</th>{% endfor %}</tr>
+          {% for h in ["escalate", "drop", "investigate"] %}{% set row = o.decisions.matrix[h] if o.decisions.matrix is defined and o.decisions.matrix[h] is defined else {} %}
+          <tr><th class="{{ h }}">om: {{ h }}</th>{% for k in ["escalate", "drop", "investigate"] %}<td class="num {{ 'attack' if k == 'drop' and h != 'drop' and row[k] else '' }}">{{ row[k] if row[k] is defined else 0 }}</td>{% endfor %}</tr>{% endfor %}
+        </table></div>
+        {% endif %}
+        <div class="wrap"><table class="tbl">
+          <tr><th>Clasa</th><th class="num">Precizie</th><th class="num">Recall</th><th class="num">F1</th><th class="num">Cazuri</th>{% if o.drop_precision %}<th class="num">Limita Wilson 95%</th>{% endif %}</tr>
+          {% for k in o.per_class_keys %}{% set c = o.per_class[k] or {} %}
           <tr><td class="{{ k }}">{{ k }}</td><td class="num">{{ c.precision if c.precision is defined and c.precision is not none else "—" }}</td>
               <td class="num">{{ c.recall if c.recall is defined and c.recall is not none else "—" }}</td><td class="num">{{ c.f1 if c.f1 is defined and c.f1 is not none else "—" }}</td>
-              <td class="num">{{ c.support if c.support is defined and c.support is not none else "—" }}</td></tr>{% endfor %}
+              <td class="num">{{ c.support if c.support is defined and c.support is not none else "—" }}</td>
+              {% if o.drop_precision %}{% set dp = o.drop_precision[k] if o.drop_precision[k] is defined else {} %}<td class="num">{{ dp.wilson_lower if dp.wilson_lower is defined and dp.wilson_lower is not none else "—" }}{% if dp.n is defined %} <span class="mut">(n={{ dp.n }})</span>{% endif %}</td>{% endif %}</tr>{% endfor %}
         </table></div>
         {% if o.steps %}<p class="mut">Pasul cascadei care a decis: {% for k, v in o.steps.items() %}<span class="pill">{{ k }} {{ v }}</span> {% endfor %}</p>{% endif %}
       {% else %}<p class="mut">Bucla de invatare nu a scris inca cifre pentru acest pipeline (soc-metrics, type=cascade_metrics), sau interfata nu le poate citi.</p>{% endif %}
@@ -344,15 +365,15 @@
       {% endif %}
       {% if o.retrain_blockers %}<p class="mut">Inainte de o reantrenare:</p><ul>{% for b in o.retrain_blockers %}<li>{{ b }}</li>{% endfor %}</ul>{% endif %}
       <div class="wrap"><table class="tbl">
-        <tr><th>Model</th><th>Antrenat (UTC)</th><th>Stare</th><th class="num">Etichete a / b</th><th class="num">Antrenare / validare</th>
+        <tr><th>Model</th><th>Antrenat (UTC)</th><th>Stare</th><th class="num">Etichete e / d / i</th><th class="num">Antrenare / validare</th>
             <th class="num">Precizia inchiderilor</th><th class="num">Atacuri inchise</th><th class="num">F1</th>{% if is_admin %}<th>Revenire</th>{% endif %}</tr>
         {% for r in o.models %}
         <tr>
           <td>{{ r.model_hash|cut(12) }}</td><td class="nowrap">{{ r.trained_at.isoformat()|cut(16) }}</td>
           <td><span class="pill">{{ r.state.value }}</span> <span class="mut">din {{ r.state_since.isoformat()|cut(16) }}</span></td>
-          <td class="num">{{ r.labels_attack }} / {{ r.labels_benign }}</td><td class="num">{{ r.n_train }} / {{ r.n_validation }}</td>
+          <td class="num">{{ r.labels_attack }} / {{ r.labels_benign }} / {{ r.labels_investigate }}</td><td class="num">{{ r.n_train }} / {{ r.n_validation }}</td>
           <td class="num">{{ r.validation.closure_precision() if r.validation.closure_precision() is not none else "—" }}</td>
-          <td class="num {{ 'attack' if r.validation.closed_attacks else '' }}">{{ r.validation.closed_attacks }}</td>
+          <td class="num {{ 'attack' if r.validation.closed_attacks or r.validation.closed_investigate else '' }}">{{ r.validation.closed_attacks }}{% if r.validation.closed_investigate %} + {{ r.validation.closed_investigate }} investigate{% endif %}</td>
           <td class="num">{{ r.validation.f1 if r.validation.f1 is not none else "—" }}</td>
           {% if is_admin %}<td>{% if r.ever_active and r.state.value != "active" %}
             <form class="inline" method="post" action="/p/{{ o.p.id }}/rollback"><input type="hidden" name="csrf" value="{{ csrf }}">
@@ -361,7 +382,7 @@
               <button type="submit">Revino la acesta</button></form>
             {% else %}<span class="mut">—</span>{% endif %}</td>{% endif %}
         </tr>
-        {% else %}<tr><td colspan="{{ 9 if is_admin else 8 }}" class="mut">Niciun model antrenat (trebuie cel putin 10 grupuri etichetate, din ambele clase).</td></tr>
+        {% else %}<tr><td colspan="{{ 9 if is_admin else 8 }}" class="mut">Niciun model antrenat (trebuie cel putin 10 grupuri etichetate, cu Drop si cu Escalate sau Investigate).</td></tr>
         {% endfor %}
       </table></div>
       {% if is_admin %}
@@ -376,7 +397,7 @@
     <div class="card">
       <p>{% for k in ["new", "analyzed", "in_kb", "analyzed_with_updates"] %}<span class="pill st-{{ k }}">{{ st_ro[k] }} {{ o.cov.states[k] }}</span> {% endfor %}</p>
       <dl>
-        <dt>Decizii finale</dt><dd><span class="attack">{{ o.cov.labels.attack }} attack</span> · <span class="benign">{{ o.cov.labels.benign }} benign</span> · {{ o.cov.labels.tie }} la egalitate · {{ o.cov.labels.none }} fara vot</dd>
+        <dt>Decizii finale</dt><dd><span class="escalate">{{ o.cov.labels.escalate }} escalate</span> · <span class="drop">{{ o.cov.labels.drop }} drop</span> · <span class="investigate">{{ o.cov.labels.investigate }} investigate</span> · {{ o.cov.labels.tie }} la egalitate · {{ o.cov.labels.none }} fara vot{% if o.cov.pending_votes %} · {{ o.cov.pending_votes }} voturi in asteptarea aprobarii{% endif %}</dd>
         <dt>Alerte acoperite</dt><dd>{{ o.cov.decided_alerts }} din {{ o.cov.alerts }}{% if o.cov.alert_coverage is not none %} ({{ "%.0f"|format(o.cov.alert_coverage * 100) }}%){% endif %}</dd>
         <dt>Decizii asteptate</dt><dd>{{ o.cov.overridden }} grupuri cu decizia fixata de un administrator</dd>
         <dt>Om fata de sistem</dt><dd>{{ o.cc.confirmed }} confirmate · {{ o.cc.changed }} schimbate · {{ o.cc.undecided }} unde sistemul nu avea o decizie</dd>
@@ -390,9 +411,9 @@
       <p class="mut">Acordul analistilor pe grupurile cu cel putin doi votanti ({{ o.agreement.n }}){% if o.agreement.mean is not none %}, medie {{ "%.0f"|format(o.agreement.mean * 100) }}%{% endif %}:
         {% for k, v in o.agreement.bins.items() %}<span class="pill">{{ k }}: {{ v }}</span> {% endfor %}</p>
       <div class="wrap"><table class="tbl">
-        <tr><th>Analist</th><th class="num">Grupuri votate</th><th class="num">Attack / benign</th><th class="num">Consecventa</th><th>Ultimul vot (UTC)</th></tr>
+        <tr><th>Analist</th><th class="num">Grupuri votate</th><th class="num">Escalate / drop / investigate</th><th class="num">Consecventa</th><th>Ultimul vot (UTC)</th></tr>
         {% for a in o.analysts %}
-        <tr><td>{{ a.user }}</td><td class="num">{{ a.votes }}</td><td class="num">{{ a.attack }} / {{ a.benign }}</td>
+        <tr><td>{{ a.user }}</td><td class="num">{{ a.votes }}</td><td class="num">{{ a.escalate }} / {{ a.drop }} / {{ a.investigate }}</td>
             <td class="num">{% if a.acs is not none %}{{ "%.0f"|format(a.acs * 100) }}% <span class="mut">({{ a.agree }}/{{ a.judged }})</span>{% else %}<span class="mut">—</span>{% endif %}</td>
             <td class="nowrap">{{ a.last_vote|cut(16) or "—" }}</td></tr>
         {% else %}<tr><td colspan="5" class="mut">Niciun vot inca.</td></tr>
@@ -400,6 +421,45 @@
       </table></div>
       <p class="mut">Consecventa = voturile omului care coincid cu decizia finala, pe grupurile decise de cel putin doi oameni sau printr-o decizie asteptata.</p>
     </div>
+
+  {% elif view == "approvals" %}
+    {#- Faza 29 (etichete): coada de aprobare a feedback-ului (FEEDBACK_APPROVAL=on), doar administratori.
+        Votul in asteptare NU conteaza la consens si la antrenare pana nu e aprobat. -#}
+    {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+    {% if msg == "ok" %}<p class="ok" role="status">Decizia ta asupra votului a fost inregistrata.</p>
+    {% elif msg == "self" %}<p class="err" role="alert">Nu iti poti aproba sau respinge propriul vot (patru ochi): o face alt administrator.</p>
+    {% elif msg == "not_pending" %}<p class="err" role="alert">Votul nu mai e in asteptare (l-a revizuit deja cineva sau a fost inlocuit).</p>
+    {% elif msg == "missing" %}<p class="err" role="alert">Grupul sau votul nu mai exista.</p>
+    {% elif msg == "failed" %}<p class="err" role="alert">Decizia NU a fost scrisa (Elasticsearch nu raspunde sau grupul se schimba prea des). Reincearca.</p>{% endif %}
+    <p class="mut">Aprobarea feedback-ului: <b>{{ "pornita" if approval_on else "oprita" }}</b> (FEEDBACK_APPROVAL).
+      {% if not approval_on %}Voturile noi conteaza imediat; aici raman doar voturile ramase in asteptare de cand era pornita.{% endif %}
+      Aprobat = votul intra in consens si la antrenare; respins = nu intra niciodata. Se pastreaza cine si cand a decis.</p>
+    {% if info and info.truncated %}<p class="mut">Coada e plina: sunt aratate cele mai recente {{ rows | length }} grupuri cu voturi in asteptare.</p>{% endif %}
+    {% if info and info.recent_truncated %}<p class="mut">Cautarea de rezerva (pentru un index fara campul pending_votes) acopera doar cele mai recent votate grupuri.</p>{% endif %}
+    <div class="wrap"><table class="tbl">
+      <tr><th>Grup</th><th>Pipeline</th><th>Vot</th><th>Om</th><th>Moment (UTC)</th><th>Nota</th><th>Decizia ta</th></tr>
+      {% for r in rows %}
+        {% for v in r._pending|lst %}{% if v.approval == "pending" %}
+        <tr><td><a href="/b/{{ r.bucket_id }}">{{ r.bucket_id|cut(9) }}</a></td><td>{{ r.pipeline or "—" }}</td>
+          <td><span class="{{ v.label }}">{{ v.label }}</span></td><td>{{ v.user }}</td><td class="nowrap">{{ v.at|cut(16) }}</td>
+          <td>{% if v.notes %}<span class="untrusted">{{ v.notes|cut(200) }}</span>{% else %}<span class="mut">—</span>{% endif %}</td>
+          <td>{% if v.user == user %}<span class="mut">votul tau (il revizuieste alt administrator)</span>{% elif v.vote_id %}
+            <form class="inline" method="post" action="/approvals/{{ r.bucket_id }}/{{ v.vote_id }}">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input name="notes" maxlength="500" placeholder="nota (optional)">
+              <button class="ben" type="submit" name="decision" value="approve">Aproba</button>
+              <button class="atk" type="submit" name="decision" value="reject">Respinge</button></form>
+            {% else %}<span class="mut">vot fara identificator</span>{% endif %}</td></tr>
+        {% endif %}{% endfor %}
+      {% else %}<tr><td colspan="7" class="mut">Niciun vot in asteptare.</td></tr>
+      {% endfor %}
+    </table></div>
+    {% if recent %}<h2>Ultimele decizii de aprobare</h2>
+    <div class="wrap"><table class="tbl">
+      <tr><th>Grup</th><th>Vot</th><th>Om</th><th>Decizie</th><th>De catre</th><th>Moment (UTC)</th></tr>
+      {% for a in recent %}<tr><td><a href="/b/{{ a.bucket_id }}">{{ a.bucket_id|cut(9) }}</a></td><td><span class="{{ a.label }}">{{ a.label }}</span></td>
+        <td>{{ a.user }}</td><td>{{ {"approved": "aprobat", "rejected": "respins"}.get(a.approval, a.approval) }}</td><td>{{ a.reviewed_by }}</td><td class="nowrap">{{ a.reviewed_at|cut(16) }}</td></tr>{% endfor %}
+    </table></div>{% endif %}
 
   {% elif view == "list" %}
     {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}

@@ -85,12 +85,19 @@ CRITICAL_REASONS = frozenset({EscalationReason.HONEYTOKEN, EscalationReason.SENS
                               EscalationReason.NATIVE_DETECTION, EscalationReason.BEHAVIORAL})
 
 
+# Faza 29 (etichete): Escalate = amenintare, la om CU PRIORITATE (cel putin "high", ca suspicious);
+# Investigate = neclar, sensul lui "undetermined" (cel putin "medium"). Doar ridica gravitatea.
+ESCALATE_REASONS = frozenset({EscalationReason.BUCKET_LABELED_ATTACK, EscalationReason.MODEL_ATTACK_LIKELY})
+INVESTIGATE_REASONS = frozenset({EscalationReason.BUCKET_LABELED_INVESTIGATE,
+                                 EscalationReason.MODEL_INVESTIGATE_LIKELY})
+
+
 def severity_of(classification: str, reasons: list[EscalationReason]) -> str:
     if classification == "malicious" or CRITICAL_REASONS & set(reasons):
         return "critical"
-    if classification == "suspicious":
+    if classification == "suspicious" or ESCALATE_REASONS & set(reasons):
         return "high"
-    if classification == "undetermined":
+    if classification == "undetermined" or INVESTIGATE_REASONS & set(reasons):
         return "medium"
     return "low"
 

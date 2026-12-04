@@ -22,6 +22,13 @@ Sub minim, poarta BLOCHEAZA (lipsa masuratorii nu e dovada). Limita inferioara W
 preciziei apare in motivul blocajului, informativ: ca prag ar cere ~73 de inchideri corecte la rand
 pentru 0.95, adica sute de etichete; minimul de cazuri + pragul punctual + cele 7 zile de umbra +
 esantionul de control sunt compromisul ales.
+
+Faza 29 (etichete, 3 decizii): criteriile raman cel putin la fel de stricte pentru Drop (singura
+decizie care inchide): minimul de 50 de etichete e pe escalate si pe drop (investigate nu inlocuieste
+escalate), "nu inchide atacuri" cere 0 inchideri si pe grupurile investigate, precizia inchiderilor
+numara o inchidere pe investigate ca gresita, iar orice decizie umana care nu e Drop pe un grup
+inchis retrogradeaza (`ActiveStats.human_attack_on_closed_bucket`). Pe etichete vechi (fara
+investigate), fiecare criteriu da exact rezultatul de dinainte.
 """
 from __future__ import annotations
 
@@ -58,7 +65,7 @@ def demotion_reasons(inp: ControllerInput) -> list[str]:
     if s.hash_mismatch:
         out.append("hash-ul modelului nu corespunde manifestului")
     if s.human_attack_on_closed_bucket:
-        out.append("un om a etichetat attack un grup inchis de cascada")
+        out.append("un om a etichetat attack/escalate sau investigate un grup inchis de cascada")
     if s.control_labeled and s.control_disagreements / s.control_labeled > th.max_control_disagreement:
         out.append(f"dezacord pe esantionul de control {s.control_disagreements}/{s.control_labeled} "
                    f"> {th.max_control_disagreement:.0%}")
@@ -74,7 +81,7 @@ def not_worse(new: ValidationMetrics, old: ValidationMetrics | None) -> bool:
     sau recall pe attack mai mici. Fara referinta (prima umbra) -> adevarat."""
     if old is None:
         return True
-    if new.closed_attacks > old.closed_attacks:
+    if new.closed_attacks > old.closed_attacks or new.closed_investigate > old.closed_investigate:
         return False
     for a, b in ((new.closure_precision(), old.closure_precision()), (new.recall, old.recall)):
         if b is not None and (a is None or a < b):
@@ -86,6 +93,8 @@ def _validation_blockers(val: ValidationMetrics, what: str, *, minimums: bool) -
     out = []
     if val.closed_attacks:
         out.append(f"pe {what} inchide {val.closed_attacks} atacuri")
+    if val.closed_investigate:
+        out.append(f"pe {what} inchide {val.closed_investigate} grupuri investigate")
     cp = val.closure_precision()
     if minimums and val.closures < MIN_VALIDATION_CLOSURES:
         out.append(f"precizia inchiderilor pe {what} nu e masurata: {val.closures} inchideri "
@@ -110,7 +119,7 @@ def activation_blockers(inp: ControllerInput) -> list[str]:
     if not inp.shadow_hash_ok:
         out.append("artefactul modelului din umbra lipseste sau are alt hash decat in manifest")
     if inp.labels_attack < MIN_LABELS_PER_CLASS or inp.labels_benign < MIN_LABELS_PER_CLASS:
-        out.append(f"etichete {inp.labels_attack} attack / {inp.labels_benign} benign "
+        out.append(f"etichete {inp.labels_attack} escalate / {inp.labels_benign} drop "
                    f"(minim {MIN_LABELS_PER_CLASS} din fiecare)")
     # Doua masuratori, amandoua cu minimele de cazuri. Cea de la antrenare e pe grupuri pe care
     # modelul sigur nu le-a vazut; cea de acum (aceleasi grupuri pe care e judecat si candidatul)
@@ -129,7 +138,7 @@ def activation_blockers(inp: ControllerInput) -> list[str]:
     elif st.contradicted / st.closures > MAX_CONTRADICTED:
         out.append(f"inchideri contrazise {st.contradicted}/{st.closures} > {MAX_CONTRADICTED:.0%}")
     if st.closures_on_attack_buckets:
-        out.append(f"{st.closures_on_attack_buckets} inchideri pe grupuri etichetate attack")
+        out.append(f"{st.closures_on_attack_buckets} inchideri pe grupuri etichetate attack/escalate sau investigate")
     if not inp.regression_passed_for_shadow:
         out.append("nicio regresie trecuta pe setul de aur cu acest model si acest set de prompturi")
     return out
