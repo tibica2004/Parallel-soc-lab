@@ -613,7 +613,7 @@ def test_autentificarea_unui_om_nu_reseteaza_limita_altuia(es, tmp_path):
 def test_utilizator_inexistent_costa_cat_unul_real(es, tmp_path, monkeypatch):
     seen = []
     real = label_ui.check_password
-    monkeypatch.setattr(label_ui, "check_password", lambda pw, entry: seen.append(entry) or real(pw, entry))
+    monkeypatch.setattr(label_ui, "check_password", lambda pw, entry, **k: seen.append(entry) or real(pw, entry, **k))
     c = make(es, tmp_path, users={"ana": label_ui.hash_password("parola-ana-lunga1")})
     assert c.post("/login", data={"username": "nimeni", "password": "parola-oarecare"}).status_code == 401
     assert seen == [label_ui._dummy_entry()]                      # acelasi pbkdf2, deci acelasi timp

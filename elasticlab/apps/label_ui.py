@@ -192,18 +192,44 @@ def _split_entry(entry: str) -> tuple[int, bytes, str]:
     return n, bytes.fromhex(salt_hex), h
 
 
-def check_password(password: str, entry: str) -> bool:
+def check_password(password: str, entry: str, pad_to: int = 0) -> bool:
+    """Comparatia in timp constant (hmac.compare_digest). Faza 30: `pad_to` = costul de lucru
+    egalizat: o intrare cu mai putine iteratii (ex. una veche, 200 000) face restul pe o sare
+    falsa, ca timpul raspunsului sa nu spuna ce fel de intrare are numele (sau daca exista)."""
     try:
         n, salt, h = _split_entry(entry)
     except ValueError:
         return False
-    return hmac.compare_digest(hashlib.pbkdf2_hmac("sha256", password.encode(), salt, n).hex(), h)
+    ok = hmac.compare_digest(hashlib.pbkdf2_hmac("sha256", password.encode(), salt, n).hex(), h)
+    if pad_to > n:
+        hashlib.pbkdf2_hmac("sha256", password.encode(), b"\0" * 16, pad_to - n)
+    return ok
 
 
-def _dummy_entry() -> str:
+def _dummy_entry(iterations: int | None = None) -> str:
     """Intrare falsa pentru utilizatorii inexistenti: acelasi pbkdf2 ca la unul real (cu numarul
     curent de iteratii), ca timpul de raspuns sa nu spuna care nume exista."""
-    return f"{PBKDF2_ITER}:{'00' * 16}:{'0' * 64}"
+    return f"{iterations or PBKDF2_ITER}:{'00' * 16}:{'0' * 64}"
+
+
+def entry_iterations(entry: str) -> int:
+    """Iteratiile unei intrari valide din LABEL_UI_USERS (cele vechi "sare:hash": 200 000)."""
+    return _split_entry(entry)[0]
+
+
+def weak_hash_users(users: dict[str, str]) -> list[str]:
+    """Faza 30: utilizatorii cu hash vechi: formatul fara iteratii ("nume:sare:hash", 200 000) sau
+    "nume:N:sare:hash" cu N sub PBKDF2_ITER. Nu se re-hash-uiesc singure: soc.env nu se rescrie
+    automat; omul regenereaza intrarea cu --hash-parola. Doar numele, niciodata hash-ul."""
+    return sorted(n for n, e in users.items()
+                  if e.count(":") == 1 or entry_iterations(e) < PBKDF2_ITER)
+
+
+def weak_hash_message(names: list[str]) -> str:
+    return (f"LABEL_UI_USERS: {len(names)} utilizator(i) cu hash vechi (sub {PBKDF2_ITER} de iteratii "
+            f"pbkdf2): {', '.join(names)}. Regenereaza fiecare intrare cu `python3 label_ui.py "
+            "--hash-parola NUME` (omul isi tasteaza parola), inlocuieste-o in soc.env si reporneste "
+            "soc-label-ui.")
 
 
 def parse_users(raw: str | None) -> dict[str, str]:
@@ -429,6 +455,12 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
     admins = admins if admins is not None else parse_admins(os.environ.get("LABEL_UI_ADMINS"))
     if not users:
         admins = admins | {LEGACY_USER}      # parola unica = un singur om, care e si administrator
+    # Faza 30: hash-urile vechi -> avertisment la pornire si pe paginile administratorilor;
+    # costul login-ului egalizat la cea mai scumpa intrare (vezi check_password).
+    weak_users = weak_hash_users(users)
+    if weak_users:
+        log.warning("%s", weak_hash_message(weak_users))
+    login_cost = max([PBKDF2_ITER, *(entry_iterations(e) for e in users.values())])
     minutes_per_case = minutes_per_case if minutes_per_case is not None else _minutes_per_case()
     api_tokens = api_tokens if api_tokens is not None else parse_tokens(os.environ.get("LABEL_UI_API_TOKENS"))
     password = password if password is not None else os.environ.get("LABEL_UI_PASSWORD", "")
@@ -597,7 +629,8 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
         ctx.update(view=view, csrf=request.session.get("csrf", "") if authed else "",
                    user=request.session.get("user") if authed else None,
                    is_admin=authed and request.session.get("user") in admins,
-                   approval_on=feedback_approval)       # faza 29 (etichete)
+                   approval_on=feedback_approval,       # faza 29 (etichete)
+                   weak_hash_users=weak_users)          # faza 30: afisat doar administratorilor
         return templates.TemplateResponse(request, "label_ui.html", ctx, status_code=status_code)
 
     def _to_login() -> RedirectResponse:
@@ -657,7 +690,8 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
             ok = False
         elif users:
             entry = users.get(who)
-            ok = check_password(password_in, entry if entry is not None else _dummy_entry()) and entry is not None
+            ok = check_password(password_in, entry if entry is not None else _dummy_entry(login_cost),
+                                pad_to=login_cost) and entry is not None
         else:
             ok = hmac.compare_digest(password_in.encode(), password.encode())
         if not ok:
@@ -1356,7 +1390,14 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
             request.state.api_throttled = True
             return None
         tok = auth[7:].strip() if bearer else alt
-        user = api_tokens.get(hashlib.sha256(tok.encode()).hexdigest()) if tok and len(tok) <= 256 else None
+        user = None
+        if tok and len(tok) <= 256:
+            # Faza 30: comparatie in timp constant cu FIECARE token (fara cautare in dict si fara
+            # iesire la prima potrivire), ca la parole si CSRF.
+            h = hashlib.sha256(tok.encode()).hexdigest()
+            for k, name in api_tokens.items():
+                if hmac.compare_digest(k, h):
+                    user = name
         if user is None:
             throttle.fail(_api_key(request))
         return user
