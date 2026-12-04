@@ -11,6 +11,15 @@ Kibana al versiunii instalate (9.5): POST /api/detection_engine/signals/tags.
     (intoarce False si tine minte ultima eroare, fara cheie in ea); timeout pe fiecare cerere;
     redirectarile nu se urmeaza (cheia nu pleaca spre alta adresa);
   - un caz cu multe alerte se eticheteaza pe bucati de MAX_IDS, pana la MAX_ALERTS.
+
+Faza 30: motivele Investigate (grup etichetat investigate de om, model "investigate probabil")
+primesc eticheta lor, `soc-decizie:de-investigat`; pana acum primeau `atac-probabil`, ca Escalate.
+Compatibilitate cu alertele etichetate deja: fiecare cerere scoate TOATE celelalte etichete din
+multimea inchisa (`tags_to_remove`), deci o re-etichetare a unei alerte vechi `atac-probabil` cu
+`de-investigat` (sau invers) lasa exact o eticheta `soc-decizie:` a cascadei. Alertele vechi care
+nu se mai re-eticheteaza raman cu `atac-probabil` (nu se rescriu retroactiv: o cautare pe ambele
+etichete le prinde pe toate). Etichetele inchiderii automate (ops/kibana_close.py:
+`auto-closed` / `redeschis`) NU sunt in multime si nu se ating de aici.
 """
 from __future__ import annotations
 
@@ -19,12 +28,14 @@ import re
 from dataclasses import dataclass, field
 
 from elasticlab.contracts.learning import CascadeDecision, CascadeMode, CascadeStep
+from elasticlab.store.cases import INVESTIGATE_REASONS as _CASE_INVESTIGATE
 
 TAGS_API = "/api/detection_engine/signals/tags"
 PREFIX = "soc-decizie:"
 TAGS = {
     "closed": PREFIX + "inchis",
     "attack": PREFIX + "atac-probabil",
+    "investigate": PREFIX + "de-investigat",     # faza 30: Investigate nu mai e "atac-probabil"
     "control": PREFIX + "esantion-control",
     "next": PREFIX + "pasul-4",
 }
@@ -32,6 +43,9 @@ ALL_TAGS = frozenset(TAGS.values())
 MAX_IDS = 50                 # id-uri pe cerere
 MAX_ALERTS = 500             # id-uri pe caz (cazurile au cel mult CASE_MAX_REFS referinte)
 SPACE_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
+# Motivele cascadei care inseamna Investigate (neclar), nu Escalate: aceeasi sursa ca gravitatea
+# cazului (store/cases.INVESTIGATE_REASONS), ca valori text (CascadeDecision.reasons).
+INVESTIGATE_REASONS = frozenset(r.value for r in _CASE_INVESTIGATE)
 
 
 def tag_for(d: CascadeDecision) -> str | None:
@@ -46,6 +60,10 @@ def tag_for(d: CascadeDecision) -> str | None:
     if d.control_sample:
         return TAGS["control"]
     if d.applied_reasons:
+        # Investigate doar cand TOATE motivele sunt de investigatie: orice motiv de atac castiga
+        # (eticheta mai grava; cascada da oricum un singur motiv).
+        if d.reasons and set(d.reasons) <= INVESTIGATE_REASONS:
+            return TAGS["investigate"]
         return TAGS["attack"]
     return TAGS["next"]
 
