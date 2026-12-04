@@ -1450,6 +1450,10 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
             "bucket_states": o["cov"]["states"], "agreement_score_mean": o["agreement"]["mean"],
             "metrics_at": (o["metrics"] or {}).get("@timestamp")}))
 
+    # faza 29 (waf-generare): pagina /waf, in modulul apps/waf_ui.py (aceleasi reguli de sesiune/CSRF/admin).
+    from elasticlab.apps import waf_ui
+    waf_ui.register(app, env=env, authed=_authed, csrf_ok=_csrf_ok, is_admin=_is_admin, user=_user,
+                    error=_error, bad_csrf=_bad_csrf, to_login=_to_login)
     app.state.throttle = throttle        # pentru teste: memoria limitatorului e marginita
     return app
 

@@ -11,13 +11,15 @@ WorkingDirectory=/home/tiberiu/lab
 EnvironmentFile=/home/tiberiu/lab/soc.env
 Environment=PYTHONUNBUFFERED=1
 # Tier 3 nu executa nimic pe hosturi. SHADOW_MODE fortat oricum, ca la orchestrator.
-# Patru pasi independenti, in ordinea:
+# Cinci pasi independenti, in ordinea:
 #  1. ciclul regulilor: oprirea celor zgomotoase vine inaintea oricarei reguli noi;
 #  2. incidente: grupare + naratiune, scrise in soc-incidents (deschide, nu inchide);
 #  3. reguli noi din goluri, in shadow; lanturile deja trimise la model se sar;
 #  4. vanatoare: 2 tehnici ATT&CK (cele vanate cel mai demult), max 3 cazuri la
 #     Tier 2 (shadow), acoperirea (si cea negativa) in soc-hunts.
-# Esecul unui pas NU ii opreste pe ceilalti (ruleaza toti patru), dar unitatea iese cu 1 daca
+#  5. faza 29 (waf-generare): reguli WAF — lovituri, ciclul de viata, propuneri (soc-waf-rules);
+#     cu SHADOW_MODE fortat, promovarea automata in enforce ramane "ar fi facut" (audit).
+# Esecul unui pas NU ii opreste pe ceilalti (ruleaza toti), dar unitatea iese cu 1 daca
 # macar unul a esuat. Inainte fiecare pas era o linie `ExecStart=-...`: unitatea nu putea ajunge
 # niciodata "failed", deci un Tier 3 care esua in fiecare ora era invizibil (OnFailure nu pornea,
 # soc-absence nu avea ce vedea). `$$f` = `$f` pentru shell (systemd ar inlocui `$f` cu o variabila
@@ -28,6 +30,7 @@ ExecStart=/bin/sh -c 'f=0; \
   /usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once --ore 24 --scrie --iesire data/tier3 || f=1; \
   /usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once --reguli --ore 24 --doar-noi --scrie-kibana --iesire data/tier3 || f=1; \
   /usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once --vanatoare --scrie --iesire data/tier3 || f=1; \
+  /usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once --waf --scrie --iesire data/tier3 || f=1; \
   exit $$f'
 TimeoutStartSec=50min
 Nice=5

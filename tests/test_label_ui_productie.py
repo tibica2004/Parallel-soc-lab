@@ -641,8 +641,10 @@ def test_fiecare_ruta_care_scrie_cere_csrf_si_autentificare(es, tmp_path):
     paths = sorted({r.path for r in c.app.routes if getattr(r, "methods", None)
                     and r.methods & {"POST", "PUT", "PATCH", "DELETE"} and not r.path.startswith("/api/")})
     assert paths == ["/b/{bucket_id}/label", "/b/{bucket_id}/override", "/buckets/label", "/cases/{case_id}/close",
-                     "/login", "/logout", "/p/{pid}/rollback", "/p/{pid}/train", "/v/{doc_id}/label"]
-    fill = {"bucket_id": B3, "case_id": CASE1, "pid": "executie_web", "doc_id": "doc1"}
+                     "/login", "/logout", "/p/{pid}/rollback", "/p/{pid}/train", "/v/{doc_id}/label",
+                     "/waf/r/{proposal_id}/{act}"]                     # faza 29 (waf-generare)
+    fill = {"bucket_id": B3, "case_id": CASE1, "pid": "executie_web", "doc_id": "doc1",
+            "proposal_id": "w" + "a" * 24, "act": "approve"}
     data = {"label": "attack", "ground_truth": "attack", "reason": "duplicate", "model_hash": "a" * 64,
             "confirm": "da", "bucket_ids": [B3]}
     urls = [p.format(**fill) for p in paths if p != "/login"]
