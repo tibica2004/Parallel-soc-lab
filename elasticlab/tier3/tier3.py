@@ -55,6 +55,28 @@ ROOT = REPO_ROOT
 NARRATIVE_TIMEOUT_S = 120
 MAX_SHOWN = 30
 
+# Faza 30: Tier 3 nu mai importa apps.orchestrator (exceptia listata in faza 24). Ce ii trebuie de
+# acolo, clientul de scriere (soc-hunts, cererile N-day) si HuntRunner (Tier 2 + verdict + audit),
+# il leaga punctul de intrare apps/tier3_cli.py, pornit de `python tier3.py` (ExecStart-urile). Tot
+# lenes, ca inainte: orchestratorul se incarca doar la primul folos. Nelegate (modulul pornit pe alta
+# cale) = eroare clara la prima scriere / investigatie; rularile fara --scrie nu le folosesc.
+WRITER_HOOK = None          # () -> clientul ES de scriere al orchestratorului (None = fara cheie)
+HUNT_RUNNER_HOOK = None     # () -> un HuntRunner nou
+
+
+def _hook(fn, what: str):
+    if fn is None:
+        raise RuntimeError(f"Tier 3 fara {what}: porneste-l cu `python tier3.py` (apps/tier3_cli.py)")
+    return fn()
+
+
+def _orch_writer():
+    return _hook(WRITER_HOOK, "clientul de scriere al orchestratorului")
+
+
+def _orch_hunt_runner():
+    return _hook(HUNT_RUNNER_HOOK, "Tier 2 (HuntRunner)")
+
 NARRATIVE_PROMPT = """Esti analist de incidente intr-un SOC. Primesti un grup de
 detectii pe acelasi host, grupate de cod (dupa timp si liniajul proceselor).
 Scrie, IN LIMBA ROMANA, o naratiune scurta de campanie (maximum 12 randuri):
@@ -370,9 +392,9 @@ def _hunt_template(plan: HU.HuntPlan, src: str, perr: str | None, write: bool, s
     print(f"  rezultat: {status} ({len(gs)} potriviri)" + (f" — {err}" if err else ""), flush=True)
     if write:
         try:
-            from elasticlab.apps import orchestrator
-            if orchestrator.WRITER is not None:
-                orchestrator.WRITER.index(index=HUNT_INDEX, document=rec)
+            w = _orch_writer()
+            if w is not None:
+                w.index(index=HUNT_INDEX, document=rec)
         except Exception as e:
             # Acoperirea nu se pierde: ramane in fisierul de rezultate si in starea locala.
             print(f"  [soc-hunts] nescris: {type(e).__name__}: {str(e)[:150]}", flush=True)
@@ -406,8 +428,7 @@ def run_hunts(n: int, write: bool, state_path: Path, technique: str | None = Non
     techs = [technique] if technique else HU.pick_techniques(tech_state, n, priority=gap_techniques())
     budget = {"left": tier2_budget}
     if write and runner is None:
-        from elasticlab.apps import orchestrator
-        runner = orchestrator.HuntRunner()
+        runner = _orch_hunt_runner()
     results = []
     for tech in techs:
         last = tech_state.get(tech)
@@ -457,8 +478,7 @@ def nday_hypothesis(cves: list[str], t: HU.Template) -> str:
 
 def run_nday_hunts(write: bool, state_path: Path, runner=None, es=None) -> list[dict]:
     if es is None:
-        from elasticlab.apps import orchestrator
-        es = orchestrator.WRITER
+        es = _orch_writer()
     if es is None:
         print("[N-DAY] fara cheie ES (ES_WRITER_API_KEY): cererile raman pending", flush=True)
         return []
@@ -470,8 +490,7 @@ def run_nday_hunts(write: bool, state_path: Path, runner=None, es=None) -> list[
     if not reqs:
         return []
     if write and runner is None:
-        from elasticlab.apps import orchestrator
-        runner = orchestrator.HuntRunner()
+        runner = _orch_hunt_runner()
     state = HU.load_state(state_path)
     seen = HU.prune_seen(state.get("seen", {}), HU.now())
     budget = {"left": NDAY_TIER2_BUDGET}
@@ -578,8 +597,7 @@ def run_exposure(hours: int, write: bool, state_path: Path, host: str | None = N
     matches: list[dict] = []
     budget = tier2_budget
     if write and correlations and runner is None:
-        from elasticlab.apps import orchestrator
-        runner = orchestrator.HuntRunner()
+        runner = _orch_hunt_runner()
     for c in correlations:
         key = EXP.correlation_key(host, c)
         m = {"key": key, "component": c["component"], "installed_version": c["installed_version"],
@@ -622,9 +640,9 @@ def run_exposure(hours: int, write: bool, state_path: Path, host: str | None = N
     print(f"  rezultat: {status} ({len(correlations)} corelatii)", flush=True)
     if write:
         try:
-            from elasticlab.apps import orchestrator
-            if orchestrator.WRITER is not None:
-                orchestrator.WRITER.index(index=HUNT_INDEX, document=rec)
+            w = _orch_writer()
+            if w is not None:
+                w.index(index=HUNT_INDEX, document=rec)
         except Exception as e:
             print(f"  [soc-hunts] nescris: {type(e).__name__}: {str(e)[:150]}", flush=True)
         state["seen"] = seen

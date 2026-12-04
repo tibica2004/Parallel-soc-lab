@@ -92,8 +92,7 @@ def test_scrie_trimite_la_tier2_pana_la_buget(monkeypatch, tmp_path):
     _patch(monkeypatch, DOC, [
         {"source_ip": "203.0.113.9", "url_path": "/wp-content/plugins/akismet/x.php", "count": 4}])
     # fara WRITER real: scrierea in soc-hunts e prinsa si nu opreste
-    from elasticlab.apps import orchestrator
-    monkeypatch.setattr(orchestrator, "WRITER", None)
+    monkeypatch.setattr(tier3, "WRITER_HOOK", lambda: None)
     rec = tier3.run_exposure(24, write=True, state_path=tmp_path / "s.json", tier2_budget=1, runner=_Runner())
     sent = [m for m in rec["matches"] if m["outcome"] == "tier2"]
     rest = [m for m in rec["matches"] if m["outcome"] == "la_om"]

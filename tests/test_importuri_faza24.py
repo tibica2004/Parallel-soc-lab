@@ -25,9 +25,9 @@ ALLOWED = {
     "eval": LAYERS - {"apps"},
     "apps": LAYERS,
 }
-# Exceptii mostenite, LISTATE (docs/faza-24-importuri.md); lista nu are voie sa creasca.
-LEGACY = {("elasticlab.tier3.tier3", "elasticlab.apps"),
-          ("elasticlab.tier3.tier3", "elasticlab.apps.orchestrator")}
+# Exceptii mostenite, LISTATE (docs/faza-24-importuri.md); lista nu are voie sa creasca. Faza 30: goala
+# (tier3.tier3 -> apps.orchestrator a disparut: legatura o face punctul de intrare apps/tier3_cli.py).
+LEGACY: set[tuple[str, str]] = set()
 # intake: doar cele doua predicate din tier1 (faza 26)
 INTAKE_TIER1 = {"elasticlab.tier1.sensor_rules", "elasticlab.tier1.defend_native", "elasticlab.tier1"}
 

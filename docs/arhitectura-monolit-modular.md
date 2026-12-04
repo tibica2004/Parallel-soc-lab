@@ -55,15 +55,16 @@ separat, nu in venv-ul de productie):
 | tier1 si tier2 nu se importa intre ele | INCALCAT (3 importuri, listate in docs/faza-24-importuri.md) |
 | intake depinde doar de contracts, core, store si de predicatele din tier1 (nou) | respectat |
 | bus nu cunoaste logica de verdict (nou) | respectat |
-| calea de verdict nu importa intrarea (nou, doar importuri directe) | respectat |
+| calea de verdict nu importa intrarea (nou; din faza 30 si importurile indirecte) | respectat |
 
 Dependente de stiut (nu incalca nimic azi, dar se strang mai tarziu):
 
 - `intake.adapter` -> `tier1.sensor_rules.is_sensor_alert`, `tier1.defend_native.is_native`: doua
   predicate pure (un `rule_id` intr-o multime, un `event.dataset`). Locul lor e in `core`; se muta
   la curatenie, odata cu constantele comune tier1/tier2 din docs/faza-24-importuri.md.
-- `tier3.tier3` -> `apps.orchestrator` (deja listata): prin ea, tier3 ajunge indirect la intake.
-  Dispare cand Scriitorul si workerii iau `WRITER` si `HuntRunner` din orchestrator.
+- Faza 30: `tier3.tier3` nu mai importa `apps.orchestrator` (era singura exceptie listata). `WRITER` si
+  `HuntRunner` ii vin prin carligele `tier3.WRITER_HOOK` / `HUNT_RUNNER_HOOK`, legate de punctul de
+  intrare `apps/tier3_cli.py` (`python tier3.py`).
 
 ## Faza 24 (decizia invatata): module noi
 

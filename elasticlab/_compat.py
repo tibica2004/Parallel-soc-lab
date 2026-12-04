@@ -41,6 +41,10 @@ MOVED: dict[str, str] = {
     "wp_inventory": "elasticlab.extras.wp_inventory",  # docs/migrare.md (`python3 wp_inventory.py arata`)
 }
 
+# Ce ruleaza `python <cale veche>.py` cand difera de MOVED. Faza 30: `python tier3.py` trece prin
+# punctul de intrare din apps (leaga Tier 3 de orchestrator), `import tier3` ramane tier3.tier3.
+RUN: dict[str, str] = {"tier3": "elasticlab.apps.tier3_cli"}
+
 
 def alias(old: str, new: str) -> ModuleType:
     """Leaga numele vechi de modulul nou. Daca modulul nou nu e inca incarcat, il inregistreaza sub

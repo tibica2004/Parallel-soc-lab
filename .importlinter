@@ -77,12 +77,11 @@ forbidden_modules =
     elasticlab.eval
     elasticlab.apps
 
-# Doar importurile directe: indirect, tier3.tier3 -> apps.orchestrator -> intake (dependenta
-# tier3 -> apps e deja listata in docs/faza-24-importuri.md si dispare odata cu workerii).
+# Faza 30: si importurile indirecte (tier3.tier3 -> apps.orchestrator -> intake a disparut odata cu
+# exceptia tier3 -> apps; legatura o face punctul de intrare apps/tier3_cli.py).
 [importlinter:contract:verdict-fara-intrare]
 name = calea de verdict nu cunoaste intrarea (tier1/tier2/tier3 nu importa intake)
 type = forbidden
-allow_indirect_imports = True
 source_modules =
     elasticlab.tier1
     elasticlab.tier2

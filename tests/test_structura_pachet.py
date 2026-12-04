@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from elasticlab._compat import MOVED
+from elasticlab._compat import MOVED, RUN
 from elasticlab.paths import REPO_ROOT
 
 MAIN_RE = re.compile(r'^if __name__ == ["\']__main__["\']:', re.M)
@@ -27,7 +27,7 @@ def test_fisierul_subtire(old, new):
     assert target.exists()
     assert f'alias(__name__, "{new}")' in stub and len(stub.splitlines()) <= 15
     # scripturile rulate direct (ExecStart, Makefile) trec prin run_main; faza 30: toate cele ramase
-    run = new
+    run = RUN.get(old, new)
     assert f'run_main("{run}")' in stub
     assert MAIN_RE.search((REPO_ROOT / (run.replace(".", "/") + ".py")).read_text(encoding="utf-8"))
 
