@@ -26,7 +26,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable
 
-from elasticlab.core import envcfg, honeytokens
+from elasticlab.core import envcfg, honeytokens, sdnotify
 from elasticlab.core import llm as _llm
 from elasticlab.core.escalation import EscalationDecision
 from elasticlab.core.llm import base_url, model_name
@@ -69,6 +69,7 @@ class Shutdown(BaseException):
 # Setat de handler-ul de semnal al orchestratorului; nimeni altcineva nu il seteaza.
 STOP = threading.Event()
 _STOP_POLL_S = 0.25
+WATCHDOG_PING_S = 60.0           # faza 29: semnal de viata in timpul unui caz lung (marginit)
 
 
 def check_stop() -> None:
@@ -182,6 +183,7 @@ def run_with_timeout(fn: Callable[[], Any], timeout_s: float) -> Any:
     t = threading.Thread(target=target, daemon=True)
     t.start()
     start = time.monotonic()
+    pinged = start
     while True:
         deadline = start + timeout_s + min(clock.waited_s, timeout_s)
         left = deadline - time.monotonic()
@@ -190,6 +192,11 @@ def run_with_timeout(fn: Callable[[], Any], timeout_s: float) -> Any:
         t.join(min(left, _STOP_POLL_S))      # join iese imediat cand firul s-a terminat
         if not t.is_alive():
             break
+        # faza 29: cu asteptarea la poarta scutita, un caz Tier 2 poate tine pana la 2 x 600 s, peste
+        # WatchdogSec=900. Asteptarea e marginita (deadline), deci procesul e viu: semnalul se da aici.
+        if time.monotonic() - pinged >= WATCHDOG_PING_S:
+            sdnotify.watchdog()
+            pinged = time.monotonic()
         if STOP.is_set():
             clock.abandoned = True
             raise Shutdown()

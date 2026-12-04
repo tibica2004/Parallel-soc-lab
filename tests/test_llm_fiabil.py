@@ -667,3 +667,15 @@ def test_soc_exposure_nu_mai_ascunde_esecul():
     text = (ROOT / "deploy" / "soc-exposure.service").read_text()
     assert not re.search(r"^ExecStart=-", text, re.M) and len(re.findall(r"^ExecStart=", text, re.M)) == 1
     assert "soc-exposure:60" in A.TIMER_UNITS_DEFAULT
+
+
+def test_cazul_lung_dar_marginit_da_semnal_watchdog(monkeypatch):
+    """Cu asteptarea la poarta scutita, un caz Tier 2 poate dura pana la 2 x CASE_TIMEOUT_HUNT_S
+    (1200 s), peste WatchdogSec=900: asteptarea lui trimite semnalul de viata."""
+    from elasticlab.core import sdnotify
+    pings = []
+    monkeypatch.setattr(sdnotify, "watchdog", lambda: pings.append(1) or True)
+    monkeypatch.setattr(degraded, "WATCHDOG_PING_S", 0.05)
+    monkeypatch.setattr(degraded, "_STOP_POLL_S", 0.02)
+    assert degraded.run_with_timeout(lambda: time.sleep(0.4) or "gata", 5) == "gata"
+    assert len(pings) >= 2
