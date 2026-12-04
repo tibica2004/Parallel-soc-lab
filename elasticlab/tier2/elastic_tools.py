@@ -637,10 +637,17 @@ def sbom_drift(prev: list[dict], cur: list[dict]) -> list[dict]:
     return out
 
 
-def sweep_sbom_drift(window_hours: int = 1, host: str = "web-prod") -> list[RarityFinding]:
+def sweep_sbom_drift(window_hours: int = 1, host: str | None = None) -> list[RarityFinding]:
     """Modul Apache / extensie PHP / plugin / tema aparut, disparut sau modificat intre
     ultimele doua SBOM-uri (zilnice, 03:00). Doar cand SBOM-ul cel mai nou e proaspat
-    (fereastra + 1 h), ca o diferenta sa fie raportata o data, nu toata ziua."""
+    (fereastra + 1 h), ca o diferenta sa fie raportata o data, nu toata ziua.
+    Faza 30: fara `host`, fiecare gazda monitorizata cu senzorul `sbom` (implicit web-prod)."""
+    if host is None:
+        from elasticlab.core import monitored
+        out: list[RarityFinding] = []
+        for h in monitored.host_names(sensor="sbom"):
+            out.extend(sweep_sbom_drift(window_hours, h))
+        return out
     r = ES.search(index=SBOM_IDX, size=2, sort=[{"@timestamp": "desc"}],
                   query={"term": {"host.name": host}}, source=["@timestamp", "components"])
     hits = r["hits"]["hits"]

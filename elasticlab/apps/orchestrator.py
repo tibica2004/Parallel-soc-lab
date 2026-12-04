@@ -1776,6 +1776,9 @@ def startup_problems(args, env=None) -> list[str]:
     deferral.enabled(env)
     llm_core.fallback_may_close()
     out.extend(envcfg.problems())
+    from elasticlab.core import monitored   # faza 30: config/targets.yml (`monitored:`) invalid -> refuz
+    monitored.hosts()
+    out.extend(monitored.problems())
     return out
 
 

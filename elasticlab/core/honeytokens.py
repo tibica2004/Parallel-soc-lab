@@ -238,9 +238,12 @@ def _ip_set(var: str, default: str) -> frozenset:
 
 
 def known_own_ips() -> frozenset:
-    """IP-urile proprii (web-prod insusi) si ale generatorului benign (G3). Citite la
-    fiecare apel, ca o schimbare in soc.env sa nu ceara alt cod."""
-    return (_ip_set("WP_SELF_IPS", "192.168.10.138,172.30.6.249,127.0.0.1,::1")
+    """IP-urile proprii (gazdele monitorizate insele) si ale generatorului benign (G3). Citite la
+    fiecare apel, ca o schimbare in soc.env sa nu ceara alt cod. Faza 30: implicitul WP_SELF_IPS
+    vine din config/targets.yml (`monitored:`, core/monitored.own_ips); fara sectiune, exact
+    vechiul implicit 192.168.10.138,172.30.6.249,127.0.0.1,::1. Import lenes (pydantic/yaml)."""
+    from elasticlab.core import monitored
+    return (_ip_set("WP_SELF_IPS", ",".join(monitored.own_ips()))
             | _ip_set("BENIGN_GEN_IPS", "192.168.10.150"))
 
 

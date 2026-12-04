@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 
 from elasticlab.core import honeytokens
+from elasticlab.core import monitored
 from elasticlab.paths import REPO_ROOT
 
 TAG = "soc-behavioral"
@@ -124,10 +125,28 @@ def _eql_list(values) -> str:
     return "(" + ", ".join(f'"{v}"' for v in values) + ")"
 
 
+def _outbound_scope() -> tuple[str, str, str]:
+    """Faza 30: gazdele regulii de iesire (soc-webprod-new-outbound) din config/targets.yml.
+    Intoarce (eticheta, conditia pe host.name, excluderea IP-urilor gazdelor monitorizate).
+    Implicit (fara `monitored:`): exact textul de dinainte (`host.name == "web-prod"`, nimic exclus).
+    Numele au forma stricta HOST_NAME_RE si IP-urile sunt validate (fara ghilimele): intra ca liste
+    EQL de siruri citate, ca listele albe (API-ul de reguli Kibana nu are parametri)."""
+    hs = [h for h in monitored.hosts() if h.role == "web"] or list(monitored.hosts())
+    names = [h.host_name for h in hs]
+    cond = f'host.name == "{names[0]}"' if len(names) == 1 else f"host.name in {_eql_list(names)}"
+    if monitored.is_legacy():
+        return names[0], cond, ""
+    # Conexiunile spre celelalte gazde monitorizate (ex. Srv-Web1 -> Srv-DB:3306) nu sunt iesiri.
+    own = [ip for h in monitored.hosts() for ip in h.ips]
+    excl = f' and\n  not destination.ip in {_eql_list(dict.fromkeys(own))}' if own else ""
+    return ", ".join(names), cond, excl
+
+
 def build_rules() -> dict[str, dict]:
     """Definitiile regulilor, cu listele albe injectate din baseline. Functie (nu constanta)
     ca sa reflecte fisierul de whitelist la fiecare import."""
     wl = _load_whitelists()
+    out_label, out_host, out_own = _outbound_scope()
     rules: dict[str, dict] = {
         "soc-web-spawns-shell": {
             "name": "Comportament: serverul web a nascut un shell",
@@ -172,16 +191,17 @@ def build_rules() -> dict[str, dict]:
             "threat_technique": ("T1059", "Command and Scripting Interpreter"),
         },
         "soc-webprod-new-outbound": {
-            "name": "Comportament: web-prod a deschis o conexiune outbound noua",
-            "description": "web-prod a incercat o conexiune de iesire catre o destinatie din afara "
+            "name": f"Comportament: {out_label} a deschis o conexiune outbound noua",
+            "description": f"{out_label} a incercat o conexiune de iesire catre o destinatie din afara "
                            "retelei interne (altele decat DNS/NTP). Tipic beacon C2 sau exfiltrare "
                            "dupa compromitere. Lista alba de destinatii din baseline.",
             "type": "eql", "language": "eql", "index": NET_IDX,
             "query": (
-                'network where host.name == "web-prod" and\n'
+                f'network where {out_host} and\n'
                 '  event.type == "connection_attempted" and network.direction == "egress" and\n'
                 '  not cidrmatch(destination.ip, "192.168.10.0/24") and\n'
                 '  not destination.port in (53, 123)'
+                + out_own
                 + (f' and\n  not destination.ip in {_eql_list(wl["egress_ip"])}'
                    if wl["egress_ip"] else "")
             ),

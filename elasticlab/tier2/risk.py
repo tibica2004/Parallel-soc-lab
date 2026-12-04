@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from elasticlab.contracts.schemas import EntityType, EvidenceRef, RarityFinding
+from elasticlab.core import monitored
 from elasticlab.paths import REPO_ROOT
 
 ROOT = REPO_ROOT
@@ -121,9 +122,12 @@ def save_state(st: dict) -> None:
     tmp.replace(STATE)
 
 
-def fetch_events(es, now: datetime, host: str = "web-prod") -> list[dict]:
+def fetch_events(es, now: datetime, host: str | list[str] | None = None) -> list[dict]:
+    """Alertele gazdelor monitorizate din fereastra. Faza 30: fara `host`, gazdele din
+    config/targets.yml (implicit web-prod -> exact filtrul `term` de dinainte); ca termeni."""
+    names = monitored.host_names() if host is None else ([host] if isinstance(host, str) else list(host))
     r = es.search(index=ALERTS, size=2000, sort=[{"@timestamp": "desc"}],
-                  query={"bool": {"filter": [{"term": {"host.name": host}},
+                  query={"bool": {"filter": [monitored.host_filter(names),
                                              {"range": {"@timestamp": {"gte": (now - timedelta(hours=WINDOW_H)).isoformat()}}}]}},
                   source=["@timestamp", "kibana.alert.severity", "kibana.alert.rule.tags",
                           "kibana.alert.rule.name", "source.ip", "user.name"])

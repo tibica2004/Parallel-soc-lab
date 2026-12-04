@@ -24,13 +24,16 @@ from typing import Callable, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from elasticlab.contracts.schemas import CHAIN_ID_RE, ActionPlan, EntityType, EscalationReason, Verdict
+from elasticlab.core import monitored
 
 INDEX = "soc-cases"
 MAX_VERDICTS = 20
 MAX_ALERTS = 50
 # Hostul monitorizat: cazurile pe entitati non-host (user, IP sursa din entity_risk, A3) se
 # leaga de hostul pe care au fost observate alertele (laboratorul are un singur host monitorizat).
-MONITORED_HOST = os.environ.get("MONITORED_HOST", "web-prod")
+# Faza 30: MONITORED_HOST din mediu daca e pus, altfel prima gazda web din config/targets.yml
+# (`monitored:`; implicit web-prod). Cu mai multe gazde, cazurile pe user/IP raman pe prima.
+MONITORED_HOST = monitored.env_or("MONITORED_HOST", monitored.primary_host)
 
 
 class CaseState(str, Enum):

@@ -46,6 +46,11 @@ soc-metrics; orchestratorul pagineaza daca pulsul lipseste (cine pazeste paznicu
      Interfata de etichetare (soc-label-ui) e in lista serviciilor de la punctul 2.
  11. CICLURI ESUATE (faza 28): ultimul type=cycle are consecutive_failures >= prag, sau mai
      multe cicluri recente au `error` -> orchestratorul ruleaza dar nu judeca alertele.
+ 12. GAZDELE DIN CONFIG (faza 30): cu sectiunea `monitored:` din config/targets.yml, verificarile
+     pe gazda (canar, fluxuri, agent, backup, reguli Suricata, hash-uri, restore) ruleaza pentru
+     FIECARE gazda neabsenta (`absent: true` o sare), doar pentru senzorii ei; cu mai multe gazde
+     subiectele devin `subiect@gazda`. Fara sectiune: exact verificarile web-prod de dinainte.
+     data/targets-absent ramane comutatorul global. Un targets.yml invalid se pagineaza.
 
 Inca NU: starea agentului din Fleet API (cere o cheie Kibana cu fleet:read, creata de om).
 
@@ -68,6 +73,7 @@ import requests
 from elasticsearch import Elasticsearch
 from pydantic import BaseModel, ConfigDict, Field
 
+from elasticlab.core import monitored
 from elasticlab.ops import notify
 from elasticlab.ops import reader
 from elasticlab.paths import REPO_ROOT
@@ -78,7 +84,9 @@ log = logging.getLogger("soc.absence")
 
 BACKUP_MAX_AGE_H = float(os.environ.get("ABSENCE_BACKUP_MAX_AGE_H", "26"))
 CANARY_MAX_AGE_MIN = float(os.environ.get("ABSENCE_CANARY_MAX_AGE_MIN", "12"))
-CANARY_HOST = os.environ.get("CANARY_HOST", "web-prod")
+# Faza 30: din mediu daca e pusa, altfel prima gazda cu senzorul canary din config/targets.yml
+# (`monitored:`; implicit web-prod). Cu sectiunea `monitored:` main() verifica fiecare gazda.
+CANARY_HOST = monitored.env_or("CANARY_HOST", lambda: monitored.primary_host(sensor="canary"))
 SERVICES = os.environ.get("ABSENCE_SERVICES", "soc-orchestrator,soc-llm-tunnel,soc-label-ui").split(",")
 FLEET_STATUS_URL = os.environ.get("FLEET_STATUS_URL", "http://localhost:8220/api/status")
 INCIDENTS_IDX = "soc-incidents"
@@ -138,6 +146,10 @@ STREAMS: tuple[tuple[str, str, str, float], ...] = (
     ("auth", "logs-system.auth-*", "host.name", 10),
     ("suricata", "logs-suricata.eve-*", "agent.name", 10),
 )
+# Faza 30: senzorul (core/monitored.Sensor) care produce fiecare flux; o gazda din config e
+# verificata doar pe fluxurile senzorilor ei.
+STREAM_SENSOR = {"defend_process": "defend", "defend_network": "defend", "defend_file": "defend",
+                 "auditd": "auditd", "syslog": "syslog", "auth": "syslog", "suricata": "suricata"}
 
 
 class IntegrityKind(str, Enum):
@@ -192,11 +204,15 @@ class Run:
         self.ages: dict[str, float | None] = {}
         self.failed = False
         self.targets_absent = False      # faza 28: verificarile web-prod sarite (data/targets-absent)
+        self.absent_hosts: list[str] = []  # faza 30: gazdele din config cu `absent: true`
+        self.tag = ""                    # faza 30: gazda curenta, cand se verifica mai multe (subiect@gazda)
 
     def problem(self, kind: IntegrityKind, title: str, detail: str, *, severity: str,
                 host: str, subject: str, dedup_minutes: float,
                 age_min: float | None = None, threshold_min: float | None = None) -> None:
         """Discord (dedup in notify.py) + soc-incidents (dedup propriu, mai scurt)."""
+        if self.tag:
+            subject = f"{subject}@{self.tag}"[:64]
         self.kinds.append(f"{kind.value}:{subject}")
         key = f"absence:{kind.value}:{subject}"
         notify.notify_human(title, detail, severity=severity, dedup_key=key,
@@ -240,7 +256,7 @@ def _parse(ts: str) -> datetime:
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
-def check_backup(es: Elasticsearch, run: Run) -> None:
+def check_backup(es: Elasticsearch, run: Run, host: str = "web-prod") -> None:
     r = es.esql.query(query="""
         FROM logs-system.syslog-*
         | WHERE process.name == "soc-backup" AND STARTS_WITH(message, "OK")
@@ -251,8 +267,8 @@ def check_backup(es: Elasticsearch, run: Run) -> None:
     if not r["values"]:
         run.problem(IntegrityKind.BACKUP_STALE, "Backup: niciun `soc-backup OK` gasit",
                     "Nu exista niciun log de backup reusit in logs-system.syslog-*. "
-                    "Verifica soc-backup.timer pe web-prod si maparea campului (tag=soc-backup).",
-                    severity="high", host="web-prod", subject="backup_none", dedup_minutes=720)
+                    f"Verifica soc-backup.timer pe {host} si maparea campului (tag=soc-backup).",
+                    severity="high", host=host, subject="backup_none", dedup_minutes=720)
         log.warning("backup: niciun log soc-backup OK")
         return
     age_h = (run.now - _parse(r["values"][0][0])).total_seconds() / 3600
@@ -260,15 +276,15 @@ def check_backup(es: Elasticsearch, run: Run) -> None:
     if age_h > BACKUP_MAX_AGE_H:
         run.problem(IntegrityKind.BACKUP_STALE, "Backup vechi: nu mai ruleaza",
                     f"Ultimul `soc-backup OK` acum {age_h:.1f} h (prag {BACKUP_MAX_AGE_H:.0f} h). "
-                    "Verifica soc-backup.timer pe web-prod si soc-backup-pull.timer pe es-node-1.",
-                    severity="high", host="web-prod", subject="backup", dedup_minutes=360,
+                    f"Verifica soc-backup.timer pe {host} si soc-backup-pull.timer pe es-node-1.",
+                    severity="high", host=host, subject="backup", dedup_minutes=360,
                     age_min=round(age_h * 60, 1), threshold_min=BACKUP_MAX_AGE_H * 60)
         log.warning("backup vechi: %.1f h", age_h)
     else:
         log.info("backup OK: acum %.1f h", age_h)
 
 
-def check_suricata_rules(es: Elasticsearch, run: Run) -> None:
+def check_suricata_rules(es: Elasticsearch, run: Run, host: str = "web-prod") -> None:
     """Pasul 12: ultima actualizare reusita a regulilor Suricata (soc-suricata-update OK)."""
     if not SURICATA_RULES_CHECK:
         return
@@ -285,25 +301,26 @@ def check_suricata_rules(es: Elasticsearch, run: Run) -> None:
         shown = "nicio actualizare reusita" if age_h is None else f"ultima reusita acum {age_h:.1f} h"
         run.problem(IntegrityKind.SURICATA_RULES_STALE, "Regulile Suricata nu se mai actualizeaza",
                     f"{shown} (prag {SURICATA_RULES_MAX_AGE_H:.0f} h). Verifica soc-suricata-update.timer "
-                    "pe web-prod (iesire spre rules.emergingthreats.net?).", severity="high",
-                    host="web-prod", subject="suricata_rules", dedup_minutes=720,
+                    f"pe {host} (iesire spre rules.emergingthreats.net?).", severity="high",
+                    host=host, subject="suricata_rules", dedup_minutes=720,
                     age_min=None if age_h is None else round(age_h * 60, 1),
                     threshold_min=SURICATA_RULES_MAX_AGE_H * 60)
 
 
-def check_canary(es: Elasticsearch, run: Run) -> None:
+def check_canary(es: Elasticsearch, run: Run, host: str | None = None) -> None:
     # Hostul intra ca parametru, nu in textul interogarii (coerent cu restul: principiul 3).
+    host = host or CANARY_HOST
     r = es.esql.query(query="""
         FROM logs-endpoint.events.process-*
         | WHERE host.name == ? AND process.name == "soc-canary"
         | SORT event.ingested DESC
         | KEEP event.ingested
         | LIMIT 1
-    """, params=[CANARY_HOST], format="json")
+    """, params=[host], format="json")
     if not r["values"]:
         run.problem(IntegrityKind.CANARY_MISSING, "Canar lipsa: telemetrie oprita?",
-                    f"Niciun eveniment soc-canary pentru {CANARY_HOST}. Cron-ul ruleaza? Agentul trimite?",
-                    severity="critical", host=CANARY_HOST, subject="canary_none", dedup_minutes=30)
+                    f"Niciun eveniment soc-canary pentru {host}. Cron-ul ruleaza? Agentul trimite?",
+                    severity="critical", host=host, subject="canary_none", dedup_minutes=30)
         log.warning("canar: niciun eveniment")
         return
     age_min = (run.now - _parse(r["values"][0][0])).total_seconds() / 60
@@ -311,8 +328,8 @@ def check_canary(es: Elasticsearch, run: Run) -> None:
     if age_min > CANARY_MAX_AGE_MIN:
         run.problem(IntegrityKind.CANARY_MISSING, "Telemetrie oprita (canar vechi)",
                     f"Ultimul soc-canary acum {age_min:.0f} min (prag {CANARY_MAX_AGE_MIN:.0f} min). "
-                    f"Elastic Agent de pe {CANARY_HOST} raporteaza HEALTHY dar nu trimite evenimente?",
-                    severity="critical", host=CANARY_HOST, subject="canary", dedup_minutes=30,
+                    f"Elastic Agent de pe {host} raporteaza HEALTHY dar nu trimite evenimente?",
+                    severity="critical", host=host, subject="canary", dedup_minutes=30,
                     age_min=round(age_min, 1), threshold_min=CANARY_MAX_AGE_MIN)
         log.warning("canar vechi: %.0f min", age_min)
     else:
@@ -334,9 +351,10 @@ def stream_age_min(es: Elasticsearch, index: str, field: str, host: str,
     return max(0.0, (now - _parse(last)).total_seconds() / 60)
 
 
-def check_streams(es: Elasticsearch, run: Run, host: str = CANARY_HOST) -> None:
+def check_streams(es: Elasticsearch, run: Run, host: str = CANARY_HOST,
+                  streams: tuple[tuple[str, str, str, float], ...] = STREAMS) -> None:
     silent: list[str] = []
-    for name, index, field, limit in STREAMS:
+    for name, index, field, limit in streams:
         try:
             age = stream_age_min(es, index, field, host, run.now)
         except Exception as e:
@@ -357,7 +375,7 @@ def check_streams(es: Elasticsearch, run: Run, host: str = CANARY_HOST) -> None:
             log.warning("flux %s tacut: %s", name, shown)
         else:
             log.info("flux %s OK: acum %.1f min", name, age)
-    if silent and len(silent) == len(STREAMS):
+    if silent and len(silent) == len(streams):
         run.problem(IntegrityKind.TELEMETRY_SILENCE, f"{host} tace complet",
                     f"Niciun flux de telemetrie nu mai vine de la {host}: agent oprit, host cazut "
                     "sau retea taiata spre Fleet.", severity="critical", host=host,
@@ -559,7 +577,7 @@ def hash_diff(ref: dict[str, str], now: dict[str, str]) -> dict[str, list[str]]:
             "changed": sorted(k for k in set(ref) & set(now) if ref[k] != now[k])}
 
 
-def check_canary_hash(run: Run) -> None:
+def check_canary_hash(run: Run, host: str | None = None) -> None:
     """Canarul (binar + cron) == referinta scrisa de om. Un canar modificat poate raporta
     „viu” in timp ce atacatorul il controleaza: critic. Referinta lipsa = nu pot verifica (R9)."""
     ref = _read_ref(CANARY_REF)
@@ -574,16 +592,17 @@ def check_canary_hash(run: Run) -> None:
     bad = d["changed"] + d["removed"] + d["added"]
     run.ages["canary_hash_ok"] = 0.0 if bad else 1.0
     if bad:
-        run.problem(IntegrityKind.CANARY_TAMPERED, "Canar modificat pe web-prod",
+        host = host or CANARY_HOST
+        run.problem(IntegrityKind.CANARY_TAMPERED, f"Canar modificat pe {host}",
                     f"Hash diferit de referinta pentru: {', '.join(bad)[:300]}. Canarul poate fi "
                     "controlat de altcineva; telemetria lui nu mai dovedeste nimic.",
-                    severity="critical", host=CANARY_HOST, subject="canary_hash", dedup_minutes=30)
+                    severity="critical", host=host, subject="canary_hash", dedup_minutes=30)
         log.warning("canar modificat: %s", d)
     else:
         log.info("canar hash OK")
 
 
-def check_cron_hash(run: Run) -> None:
+def check_cron_hash(run: Run, host: str | None = None) -> None:
     """Fisierele cron vs ultima stare vazuta. Prima rulare invata starea; apoi orice fisier
     nou/sters/modificat se raporteaza O DATA si devine noua stare (persistenta, T1053.003)."""
     now = reader.parse_sha256sum(reader.run(reader.ReaderCommand.CRON_HASH))
@@ -594,9 +613,10 @@ def check_cron_hash(run: Run) -> None:
         d = hash_diff(ref, now)
         bad = d["added"] + d["removed"] + d["changed"]
         if bad:
-            run.problem(IntegrityKind.CRON_CHANGED, "Cron schimbat pe web-prod",
+            host = host or CANARY_HOST
+            run.problem(IntegrityKind.CRON_CHANGED, f"Cron schimbat pe {host}",
                         f"adaugate: {d['added']} sterse: {d['removed']} modificate: {d['changed']}"[:480],
-                        severity="high", host=CANARY_HOST, subject="cron", dedup_minutes=30)
+                        severity="high", host=host, subject="cron", dedup_minutes=30)
             log.warning("cron schimbat: %s", d)
         else:
             log.info("cron hash OK (%d fisiere)", len(now))
@@ -860,10 +880,71 @@ def write_heartbeat(metrics: Elasticsearch | None, run: Run) -> None:
         metrics.index(index=METRICS_IDX, document={
             "@timestamp": run.now.isoformat(), "type": "integrity_check",
             "result": "alert" if run.kinds else "ok", "kinds": run.kinds,
-            "ages_min": run.ages} | ({"targets_absent": True} if run.targets_absent else {}))
+            "ages_min": run.ages} | ({"targets_absent": True} if run.targets_absent else {})
+            | ({"targets_absent_hosts": run.absent_hosts} if run.absent_hosts else {}))
     except Exception as e:
         log.error("puls integrity_check nescris: %s", e)
         run.failed = True
+
+
+def _guard(run: Run, name: str, fn, *args, what: str = "Interogare ES esuata", **kw) -> None:
+    """O verificare pe gazda; esecul ei e o problema check_failed (cu subiect@gazda), nu opreste restul."""
+    try:
+        fn(*args, **kw)
+    except Exception as e:
+        run.problem(IntegrityKind.CHECK_FAILED, f"Absence-check: verificarea `{name}` a esuat",
+                    f"{what}: {type(e).__name__}: {str(e)[:200]}", severity="high", host="es-node-1",
+                    subject=f"check_{name}", dedup_minutes=30)
+        log.error("verificarea %s a esuat: %s", name, e)
+        run.failed = True
+
+
+def _per_host(run: Run, hosts: list, body) -> None:
+    """Ruleaza body(h) pentru fiecare gazda. Cu mai multe gazde, subiectele problemelor si cheile
+    din ages_min primesc sufixul @gazda (dedup separat per gazda); cu una singura, ca inainte."""
+    for h in hosts:
+        tag = h.host_name.replace(".", "_") if len(hosts) > 1 else ""
+        before = set(run.ages)
+        run.tag = tag
+        try:
+            body(h)
+        finally:
+            run.tag = ""
+        if tag:
+            for k in [k for k in run.ages if k not in before]:
+                run.ages[f"{k}@{tag}"] = run.ages.pop(k)
+
+
+def check_monitored_pre(run: Run, hosts: list, slow: bool) -> None:
+    """Faza 30, gazdele din config/targets.yml (`monitored:`), partea fara ES: agentul Fleet
+    (senzorul fleet_agent) si, la verificarile lente, testul de restore (senzorul backup)."""
+    _per_host(run, [h for h in hosts if h.has("fleet_agent")],
+              lambda h: _guard(run, "agent", check_agent, run, host=h.host_name, what="Fleet API"))
+    if slow and any(h.has("backup") for h in hosts):
+        check_restore_test(run)
+
+
+def check_monitored_es(es: Elasticsearch, run: Run, hosts: list, slow: bool) -> None:
+    """Faza 30, partea din ES / soc-reader, dupa senzorii fiecarei gazde: canar, fluxuri (doar ale
+    senzorilor ei), backup si reguli Suricata (prima gazda cu senzorul), hash-uri prin soc-reader."""
+    def one(h) -> None:
+        if h.has("canary"):
+            _guard(run, "canar", check_canary, es, run, host=h.host_name)
+        streams = tuple(s for s in STREAMS if h.has(STREAM_SENSOR[s[0]]))
+        if streams:
+            _guard(run, "fluxuri", check_streams, es, run, host=h.host_name, streams=streams)
+    _per_host(run, hosts, one)
+    for sensor, name, fn in (("backup", "backup", check_backup),
+                             ("suricata", "reguli_suricata", check_suricata_rules)):
+        h = next((h for h in hosts if h.has(sensor)), None)
+        if h is not None:
+            _guard(run, name, fn, es, run, host=h.host_name)
+    h = next((h for h in hosts if h.has("soc_reader")), None)
+    if slow and h is not None:
+        for name, fn in (("canar_hash", check_canary_hash), ("cron_hash", check_cron_hash)):
+            if name == "canar_hash" and not h.has("canary"):
+                continue
+            _guard(run, name, fn, run, host=h.host_name, what="soc-reader")
 
 
 def main() -> int:
@@ -875,6 +956,22 @@ def main() -> int:
         log.info("gazdele-tinta sunt declarate absente (%s): verificarile web-prod (backup, canar, "
                  "fluxuri, reguli Suricata, agent Fleet, hash-uri, test de restore) sunt sarite",
                  TARGETS_ABSENT_FILE)
+    # Faza 30: fara sectiunea `monitored:` (legacy) verificarile pe gazda raman exact cele de
+    # dinainte (web-prod / CANARY_HOST); cu ea, fiecare gazda neabsenta dupa senzorii ei.
+    legacy = monitored.is_legacy()
+    hosts: list = []
+    if not absent and not legacy:
+        hosts = [h for h in monitored.hosts() if not h.absent]
+        run.absent_hosts = [h.host_name for h in monitored.hosts() if h.absent]
+        if run.absent_hosts:
+            log.info("gazde declarate absente in config/targets.yml: %s (verificarile lor sunt sarite)",
+                     ", ".join(run.absent_hosts))
+    for msg in monitored.problems():
+        run.problem(IntegrityKind.CHECK_FAILED, "Absence-check: config/targets.yml invalid",
+                    f"{msg}. Se foloseste implicitul web-prod.", severity="high", host="es-node-1",
+                    subject="targets_config", dedup_minutes=360)
+        run.failed = True
+    slow = HASH_EVERY_MIN > 0 and run.now.minute % HASH_EVERY_MIN == 0
     check_services(run)
     try:
         check_timer_units(run)
@@ -885,8 +982,9 @@ def main() -> int:
         log.error("verificarea unitatilor a esuat: %s", e)
         run.failed = True
     check_fleet_server(run)
+    check_monitored_pre(run, hosts, slow)
     try:
-        if not absent:
+        if not absent and legacy:
             check_agent(run)
     except Exception as e:
         run.problem(IntegrityKind.CHECK_FAILED, "Absence-check: verificarea `agent` a esuat",
@@ -897,7 +995,7 @@ def main() -> int:
     # Verificarile lente (zile): o data la HASH_EVERY_MIN minute, ca hash-urile.
     if HASH_EVERY_MIN > 0 and run.now.minute % HASH_EVERY_MIN == 0:
         check_key_rotation(run)
-        if not absent:
+        if not absent and legacy:
             check_restore_test(run)
     try:
         es = _es()
@@ -910,7 +1008,7 @@ def main() -> int:
         return 1
     web_prod = (("backup", check_backup), ("canar", check_canary), ("fluxuri", check_streams),
                 ("reguli_suricata", check_suricata_rules))
-    for name, fn in (() if absent else web_prod):
+    for name, fn in (() if absent or not legacy else web_prod):
         try:
             fn(es, run)
         except Exception as e:
@@ -920,7 +1018,7 @@ def main() -> int:
             log.error("verificarea %s a esuat: %s", name, e)
             run.failed = True
     # Hash-urile de pe web-prod (prin soc-reader) doar la fiecare HASH_EVERY_MIN minute.
-    if not absent and HASH_EVERY_MIN > 0 and run.now.minute % HASH_EVERY_MIN == 0:
+    if not absent and legacy and HASH_EVERY_MIN > 0 and run.now.minute % HASH_EVERY_MIN == 0:
         for name, fn in (("canar_hash", check_canary_hash), ("cron_hash", check_cron_hash)):
             try:
                 fn(run)
@@ -930,6 +1028,7 @@ def main() -> int:
                             host="es-node-1", subject=f"check_{name}", dedup_minutes=30)
                 log.error("verificarea %s a esuat: %s", name, e)
                 run.failed = True
+    check_monitored_es(es, run, hosts, slow)
     # Pasul 7: orchestratorul si sonda LLM, citite din soc-metrics (doar ES_READER are drept).
     reader_es = _client("ES_READER_API_KEY", False)
     if reader_es is None:

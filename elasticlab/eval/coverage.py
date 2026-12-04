@@ -24,6 +24,7 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from elasticlab.core import monitored
 from elasticlab.paths import REPO_ROOT
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s",
@@ -35,7 +36,8 @@ OUT = Path(os.environ.get("COVERAGE_OUT", str(ROOT / "data" / "coverage")))
 EMU_IDX = "logs-soc.emulation-*"
 ALERTS = ".alerts-security.alerts-*"
 EVENTS = ["logs-endpoint.events.process-*", "logs-auditd_manager.auditd-*"]
-HOST = os.environ.get("COVERAGE_HOST", "web-prod")
+# Faza 30: din mediu daca e pusa, altfel din config/targets.yml (`monitored:`; implicit web-prod).
+HOST = monitored.env_or("COVERAGE_HOST", monitored.primary_host)
 AFTER = timedelta(minutes=5)
 NO_END = timedelta(minutes=10)
 VERDICT_AFTER = timedelta(minutes=15)

@@ -16,7 +16,7 @@ cere un cont cu acces la secretele aplicatiei. Codul SOC nu mai intra prin ssh c
   python3 wp_inventory.py scrie                 # + scrie in soc-wp-inventory
   python3 wp_inventory.py arata --fisier inv.json   # dintr-un JSON local, fara ES (test)
 
-Variabile: WP_HOST (host.name, implicit web-prod), ES_URL, ES_API_KEY (citire logs-*).
+Variabile: WP_HOST (host.name; implicit prima gazda web din config/targets.yml, altfel web-prod), ES_URL, ES_API_KEY (citire logs-*).
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from elasticlab.core import monitored
 from elasticlab.paths import REPO_ROOT
 
 ROOT = REPO_ROOT
@@ -34,7 +35,8 @@ sys.path.insert(0, str(ROOT))
 from elasticlab.extras import exposure as E  # noqa: E402
 
 INDEX = "soc-wp-inventory"
-HOST = os.environ.get("WP_HOST", "web-prod")
+# Faza 30: din mediu daca e pusa, altfel din config/targets.yml (`monitored:`; implicit web-prod).
+HOST = monitored.env_or("WP_HOST", lambda: monitored.primary_host(sensor="sbom"))
 SBOM_IDX = "logs-soc.sbom-*"
 
 

@@ -45,3 +45,37 @@ targets:
   #   waf: modsecurity2
   #   enabled: false
   #   never_block: []
+
+# Faza 30 (tinte): GAZDELE MONITORIZATE de SOC (elasticlab/core/monitored.py). Un singur loc pentru
+# host.name-ul din telemetrie, rol (web | db | ca), IP-urile proprii (intern + flotant) si senzori.
+# De aici iau: cazurile pe user/IP (hostul monitorizat), sweep-urile de risc si SBOM, regula EQL de
+# iesire (soc-webprod-new-outbound, reimportata de om), WP_SELF_IPS, verificarile de absenta pe gazda
+# (canar / fluxuri / agent / backup / hash-uri, dupa senzori), N-day, inventarul WP, listele albe,
+# analiza statica, acoperirea, tinta soc-reader. Variabilele vechi din soc.env (MONITORED_HOST,
+# WP_SELF_IPS, CANARY_HOST, WP_HOST, NDAY_HOST, BWL_HOST, STATIC_HOST, COVERAGE_HOST, SOC_READER_TARGET),
+# daca sunt puse, au prioritate: scoate-le din soc.env cand activezi sectiunea.
+#
+# Sectiunea LIPSA sau GOALA = implicitul vechi: o singura gazda `web-prod` (192.168.10.138,
+# 172.30.6.249, toti senzorii) — exact comportamentul de dinainte de faza 30.
+# Senzori: defend, auditd, syslog, suricata, apache, modsecurity, canary, sbom, backup, soc_reader,
+# fleet_agent, honeytokens. `absent: true` = gazda lipseste: verificarile ei de absenta se sar
+# (data/targets-absent ramane comutatorul global, pentru toate). `waf_target` leaga gazda de tinta WAF
+# de mai sus (IP-ul tintei trebuie sa fie in `ips`). Verificare: `python -m elasticlab.ops.targets`.
+#
+# Exemplu (de activat de OM dupa onboarding-ul senzorilor; host_name = cel raportat de Elastic Agent):
+# monitored:
+#   - host_name: srv-web1
+#     role: web
+#     ips: [192.168.10.170, 172.30.6.249]
+#     sensors: [defend, auditd, syslog, apache, modsecurity, fleet_agent]
+#     waf_target: srv-web1
+#   - host_name: srv-db
+#     role: db
+#     ips: [192.168.20.108]
+#     sensors: [defend, auditd, syslog, fleet_agent]
+#     absent: true
+#   - host_name: srv-ca
+#     role: ca
+#     ips: [192.168.30.209]
+#     sensors: [defend, auditd, syslog, fleet_agent]
+#     absent: true

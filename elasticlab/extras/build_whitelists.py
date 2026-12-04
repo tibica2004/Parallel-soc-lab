@@ -23,6 +23,7 @@ import sys
 from datetime import datetime, timezone
 
 from elasticsearch import Elasticsearch
+from elasticlab.core import monitored
 from elasticlab.paths import REPO_ROOT
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s",
@@ -50,7 +51,8 @@ NEVER_WHITELIST = frozenset({
     "insmod", "modprobe", "rmmod", "dd", "shred", "mkfifo",
 })
 
-HOST = os.environ.get("BWL_HOST", "web-prod")
+# Faza 30: din mediu daca e pusa, altfel din config/targets.yml (`monitored:`; implicit web-prod).
+HOST = monitored.env_or("BWL_HOST", lambda: monitored.primary_host(sensor="defend"))
 BASELINE_DAYS = int(os.environ.get("BWL_BASELINE_DAYS", "7"))
 MIN_DOC_COUNT = int(os.environ.get("BWL_MIN_DOC_COUNT", "3"))
 TERMS_SIZE = int(os.environ.get("BWL_TERMS_SIZE", "200"))

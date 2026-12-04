@@ -8,7 +8,7 @@ Nicio valoare din telemetrie nu intra intr-o comanda: comanda e membrul enumerar
 altceva (R6/R7). Esecul (timeout, cheie lipsa, DENIED) ridica ReaderError: apelantul il
 trateaza ca esec de verificare (R9), nu ca „totul e bine”.
 
-Mediu: SOC_READER_TARGET (implicit soc-reader@192.168.10.138), SOC_READER_KEY (implicit
+Mediu: SOC_READER_TARGET (implicit din config/targets.yml, faza 30; altfel soc-reader@192.168.10.138), SOC_READER_KEY (implicit
 ~/.ssh/soc-reader). Cheia hostului web-prod trebuie sa fie deja in known_hosts
 (StrictHostKeyChecking=yes: nu acceptam o cheie noua tacut).
 """
@@ -20,7 +20,11 @@ import subprocess
 from enum import Enum
 from pathlib import Path
 
-TARGET = os.environ.get("SOC_READER_TARGET", "soc-reader@192.168.10.138")
+from elasticlab.core import monitored
+
+# Faza 30: din mediu daca e pusa, altfel soc-reader@<IP-ul gazdei cu senzorul soc_reader> din
+# config/targets.yml (implicit soc-reader@192.168.10.138, vechiul web-prod).
+TARGET = monitored.env_or("SOC_READER_TARGET", monitored.reader_target)
 KEY = os.environ.get("SOC_READER_KEY", str(Path.home() / ".ssh" / "soc-reader"))
 TIMEOUT_S = 20
 

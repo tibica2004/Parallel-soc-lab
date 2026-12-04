@@ -42,6 +42,7 @@ from pathlib import Path
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from elasticlab.core import degraded
+from elasticlab.core import monitored
 from elasticlab.tier3 import hunt as HU
 from elasticlab.tier3 import incidents as I
 from elasticlab.tier3 import kibana_rules as K
@@ -536,10 +537,11 @@ WP_INVENTORY_IDX = "soc-wp-inventory"
 EXPOSURE_WINDOW_H = 72
 # IP-uri "self/trusted" excluse din atingeri: un host nu se recunoaste pe el insusi
 # (trafic propriu: wp-cron, health check, loopback). Lista din env, constante, NU
-# din telemetrie. Implicit: IP-ul web-prod + loopback. In laborator atacurile vin de
+# din telemetrie. Implicit: IP-urile gazdelor monitorizate (config/targets.yml, faza 30; fara
+# sectiunea `monitored:`, IP-urile web-prod) + loopback. In laborator atacurile vin de
 # pe alt IP (atacatorul: 172.30.6.133 dupa SNAT), deci NU se exclud.
 WP_SELF_IPS = tuple(x.strip() for x in os.environ.get(
-    "WP_SELF_IPS", "192.168.10.138,172.30.6.249,127.0.0.1,::1").split(",") if x.strip())
+    "WP_SELF_IPS", ",".join(monitored.own_ips())).split(",") if x.strip())
 
 # Atingeri de recon/atac pe suprafata WordPress, din Apache. url.path (telemetrie)
 # e doar ADUS, nu interpolat; filtrul foloseste prefixe/constante, host si IP-urile
@@ -564,7 +566,7 @@ def run_exposure(hours: int, write: bool, state_path: Path, host: str | None = N
 
     from elasticlab.extras import exposure as EXP
     from elasticlab.tier2.elastic_tools import ES, _esql
-    host = host or os.environ.get("WP_HOST", "web-prod")
+    host = host or monitored.env_or("WP_HOST", lambda: monitored.primary_host(sensor="sbom"))
     if hours not in HU.WINDOWS:
         hours = EXPOSURE_WINDOW_H
     started = HU.now()
