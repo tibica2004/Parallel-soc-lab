@@ -107,6 +107,7 @@ def _audit_metrics(docs: list[dict]) -> dict:
         "escalation_rate": _ratio(len(esc), len(decided)),
         "tier2_investigated": tier2.get("investigated", 0),
         "tier2_skipped_budget": tier2.get("skipped_budget", 0),
+        "tier2_queued": tier2.get("queued", 0),          # faza 29: trimise de Tier 1 (investigated = scrise de Tier 2)
         "no_model": no_model,
         "no_model_rate": _ratio(no_model, n),
         "latency_ms_p50": _pct(lat, 0.5),

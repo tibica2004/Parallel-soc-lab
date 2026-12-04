@@ -35,8 +35,39 @@ ROOT = REPO_ROOT
 STATE = Path(os.environ.get("LLM_PROBE_STATE", str(ROOT / "data" / "llm_probe.json")))
 TAGS_TIMEOUT_S = 5
 GEN_TIMEOUT_S = 60
-GEN_EVERY_MIN = int(os.environ.get("LLM_PROBE_GEN_EVERY_MIN", "5"))
+from elasticlab.core import envcfg  # noqa: E402
+GEN_EVERY_MIN = envcfg.env_int("LLM_PROBE_GEN_EVERY_MIN", 5, 0, 60)     # faza 29: fara exceptie la import
 FAIL_LIMIT = 3
+
+
+def fallback_endpoint():
+    """Faza 29: rezerva locala a rolului `fast` (MODEL_FAST_FALLBACK), daca e configurata."""
+    from elasticlab.core.llm import chain
+    eps = chain("fast")
+    return eps[1] if len(eps) > 1 else None
+
+
+def probe_fallback(prev: dict | None, get=None) -> tuple[dict | None, dict]:
+    """Faza 29: /api/tags pe rezerva (fara generare: GPU-ul e partajat). Intoarce (starea de tinut
+    in data/llm_probe.json sub `fallback`, campurile pentru documentul sondei). Fara rezerva: (None, {}).
+    Starea (esecuri la rand) o citeste core/llm.probe_down -> circuitul rezervei."""
+    ep = fallback_endpoint()
+    if ep is None:
+        return None, {}
+    get = get or requests.get
+    base = native_base(ep.base)
+    tags = None
+    try:
+        r = get(f"{base}/api/tags", timeout=TAGS_TIMEOUT_S)
+        r.raise_for_status()
+        tags = r.json()
+    except Exception:  # noqa: BLE001
+        tags = None
+    ok, _, why = evaluate(tags, ep.model)
+    p = prev if isinstance(prev, dict) and prev.get("model_tag") == ep.model else {}
+    st = {"model_tag": ep.model, "base": base, "failures": next_failures(int(p.get("failures", 0) or 0), ok)}
+    return st, {"fallback_model": ep.model, "fallback_ok": ok, "fallback_error": why,
+                "fallback_consecutive_failures": st["failures"]}
 
 
 def native_base(openai_url: str) -> str:
@@ -147,6 +178,15 @@ def main() -> int:
         st.update(model_digest=dg, model_digest_at=now.isoformat(), model_digest_tag=model)
     st["failures"] = next_failures(int(st.get("failures", 0)), ok)
     doc["consecutive_failures"] = st["failures"]
+    # faza 29: modelul si adresa sondate (core/llm.probe_down potriveste starea pe endpoint), plus
+    # rezerva locala, daca exista (doar /api/tags).
+    st.update(model_tag=model, base=base)
+    fb_state, fb_doc = probe_fallback(st.get("fallback"))
+    if fb_state is not None:
+        st["fallback"] = fb_state
+        doc.update(fb_doc)
+    else:
+        st.pop("fallback", None)
     save_state(st)
 
     from elasticlab.ops import absence_check as A

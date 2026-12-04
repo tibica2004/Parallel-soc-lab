@@ -447,6 +447,23 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
     state_lock = threading.Lock()            # revoked, recent, artefacte, sanatate
     overview_lock = threading.Lock()
     model_lock = threading.Lock()            # antrenare / revenire / retrogradare: una pe rand in acest proces
+
+    # faza 29 (llm-fiabil): retrogradarea imediata dupa un vot `attack` astepta FARA LIMITA lacatul
+    # de model cat rula o antrenare ceruta din interfata (pas-28, "Gasit si NEREPARAT"). Acum cel mult
+    # TRAIN_LOCK_WAIT_S; ocupat -> TimeoutError, prinsa de apelant (votul e deja scris), iar
+    # retrogradarea o face soc-learn-guard (la 5 min) / controlorul orar, ca la orice esec al ei.
+    class _BoundedModelLock:
+        def __enter__(self):
+            if not model_lock.acquire(timeout=TRAIN_LOCK_WAIT_S):
+                raise TimeoutError("lacatul de model e ocupat (antrenare in curs); retrogradarea "
+                                   "o face soc-learn-guard")
+            return self
+
+        def __exit__(self, *exc):
+            model_lock.release()
+            return False
+
+    model_lock_bounded = _BoundedModelLock()
     overviews: dict[str, tuple[float, dict]] = {}
     overview_gen = [0]                       # creste la fiecare invalidare (vezi _overview)
     recent: dict[str, tuple[float, dict]] = {}
@@ -879,7 +896,7 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
             _remember(doc)
             if lab.label == "attack":
                 try:   # retrogradarea imediata: attack pe un grup inchis de cascada
-                    with model_lock:
+                    with model_lock_bounded:     # faza 29 (llm-fiabil): asteptare marginita
                         on_attack_label(doc.get("pipeline"), doc, "attack")
                     _touch(None)
                 except Exception:  # noqa: BLE001 — votul e scris; controlorul il prinde si la ora
@@ -1196,7 +1213,7 @@ def create_app(password: str | None = None, es: Elasticsearch | None = None,
         _remember(doc)
         if label == "attack":
             try:   # aceeasi retrogradare imediata ca la vot
-                with model_lock:
+                with model_lock_bounded:         # faza 29 (llm-fiabil): asteptare marginita
                     on_attack_label(doc.get("pipeline"), doc, "attack")
                 _touch(None)
             except Exception:  # noqa: BLE001

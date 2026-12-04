@@ -112,12 +112,17 @@ TARGETS_ABSENT_FILE = os.environ.get("SOC_TARGETS_ABSENT_FILE", os.path.join(_DA
 # Unitatile programate urmarite: "unitate:minute" = varsta maxima a ultimei rulari REUSITE.
 # Praguri: de ~3 ori perioada (soc-tier3 si soc-learn orar, garda la 5 min), 26 h pentru cea zilnica.
 # Gol = verificarea e oprita.
-TIMER_UNITS_DEFAULT = "soc-tier3:180,soc-learn:180,soc-learn-guard:20,soc-learn-gold:1560"
+# Faza 29: si soc-exposure (la 15 min; inainte `ExecStart=-`, esecul ei nu se vedea): prag 60 min.
+TIMER_UNITS_DEFAULT = "soc-tier3:180,soc-learn:180,soc-learn-guard:20,soc-learn-gold:1560,soc-exposure:60"
 TIMER_UNITS = os.environ.get("ABSENCE_TIMER_UNITS", TIMER_UNITS_DEFAULT)
 UNITS_STATE = os.environ.get("ABSENCE_UNITS_STATE", os.path.join(_DATA, "absence-units.json"))
 CYCLE_FAIL_STREAK = int(os.environ.get("ABSENCE_CYCLE_FAIL_STREAK", "3"))
 CYCLE_ERROR_COUNT = int(os.environ.get("ABSENCE_CYCLE_ERROR_COUNT", "3"))
 CYCLE_ERROR_WINDOW = 10      # cate cicluri recente (din ultimele 30 de minute) se privesc
+# Faza 29: atatea cicluri la rand cu modelul local indisponibil (llm_available=false) -> pagina
+# "degradat" (nu "esuat": ciclurile se termina, cazurile se amana si escaladeaza la termen).
+from elasticlab.core import envcfg as _envcfg  # noqa: E402
+DEGRADED_STREAK = _envcfg.env_int("ABSENCE_DEGRADED_STREAK", 2, 1, 1000)
 CANARY_REF = os.environ.get("INTEGRITY_CANARY_REF", os.path.join(_DATA, "canary.sha256"))
 CRON_STATE = os.environ.get("INTEGRITY_CRON_STATE", os.path.join(_DATA, "cron.sha256"))
 
@@ -158,6 +163,7 @@ class IntegrityKind(str, Enum):
     AGENT_UNHEALTHY = "agent_unhealthy"             # 3.4: agentul web-prod nu e online in Fleet
     UNIT_STALE = "unit_stale"                       # faza 28: o unitate programata nu a mai reusit de mult
     ORCHESTRATOR_FAILING = "orchestrator_failing"   # faza 28: ciclurile se termina cu eroare
+    ORCHESTRATOR_DEGRADED = "orchestrator_degraded" # faza 29: ciclurile merg, modelul local nu (amanare)
 
 
 class IntegrityAlert(BaseModel):
@@ -647,11 +653,31 @@ def cycle_failures(docs: list[dict]) -> tuple[int, int, str]:
     return (streak_of(docs[0]) if docs else 0), len(errs), last
 
 
+def cycle_degraded(docs: list[dict]) -> tuple[int, int | None, float | None]:
+    """Faza 29: (cicluri la rand, de la cel mai nou, cu modelul local indisponibil; cazuri in coada
+    de amanare; varsta celui mai vechi, minute) din documentele type=cycle, cele mai noi primele.
+    Documentele fara `llm_available` (orchestrator vechi) nu se numara. Un ciclu cu eroare NU e
+    degradat (e esuat: check_cycle_failures). Pur."""
+    docs = [d for d in docs if isinstance(d, dict)]
+    streak = 0
+    for d in docs:
+        if d.get("llm_available") is False and not d.get("error"):
+            streak += 1
+        else:
+            break
+    last = docs[0] if docs else {}
+    q = last.get("deferred")
+    age = last.get("deferred_oldest_min")
+    return (streak, q if isinstance(q, int) and not isinstance(q, bool) else None,
+            float(age) if isinstance(age, (int, float)) and not isinstance(age, bool) else None)
+
+
 def check_cycle_failures(es: Elasticsearch, run: Run) -> None:
     """Faza 28: orchestratorul scrie in fiecare type=cycle `error` si `consecutive_failures`.
     Un serviciu "active" care scrie cicluri la timp dar esuate trecea de verificarea 7."""
     r = es.search(index=METRICS_IDX, size=CYCLE_ERROR_WINDOW, sort=[{"@timestamp": "desc"}],
-                  source=["@timestamp", "error", "consecutive_failures"],
+                  source=["@timestamp", "error", "consecutive_failures", "llm_available", "deferred",
+                          "deferred_oldest_min"],
                   query={"bool": {"filter": [{"term": {"type.keyword": "cycle"}},
                                              {"range": {"@timestamp": {"gte": "now-30m"}}}]}})
     docs = [h.get("_source") or {} for h in r["hits"]["hits"]]
@@ -669,6 +695,19 @@ def check_cycle_failures(es: Elasticsearch, run: Run) -> None:
                     "Vezi `journalctl -u soc-orchestrator`.", severity="high", host="es-node-1",
                     subject="cycle_errors", dedup_minutes=120)
     log.info("orchestrator: sir de esecuri %d, %d cicluri cu eroare din %d", streak, errors, len(docs))
+    # Faza 29: modelul local cazut nu mai face ciclurile sa esueze (cazurile se amana): e DEGRADAT,
+    # nu esuat, dar omul afla (ridicat; sonda pagineaza separat, critic, tunelul cazut).
+    dstreak, queued, oldest = cycle_degraded(docs)
+    run.ages["cycle_degraded_streak"] = float(dstreak)
+    if dstreak >= max(1, DEGRADED_STREAK):
+        run.problem(IntegrityKind.ORCHESTRATOR_DEGRADED, "Orchestratorul: modelul local indisponibil (degradat)",
+                    f"{dstreak} cicluri la rand fara model local; cazuri amanate: "
+                    f"{queued if queued is not None else '?'}"
+                    + (f", cel mai vechi de {oldest:.0f} min" if oldest is not None else "")
+                    + ". Cazurile obisnuite asteapta modelul si escaladeaza la om la termenul severitatii; "
+                    "clasele critice escaladeaza imediat. Verifica soc-llm-tunnel, GPU-ul si "
+                    "`journalctl -u soc-orchestrator` (randurile `AMANAT`).",
+                    severity="high", host="es-node-1", subject="llm_degraded", dedup_minutes=60)
 
 
 def check_llm_probe(es: Elasticsearch, run: Run) -> None:

@@ -12,7 +12,8 @@ Un criteriu care nu se poate calcula (cheie lipsa, 403) = picat cu motivul, nu s
   c2 zero decizii block_ip_ttl (shadow) pe IP-uri protejate in 7 zile
   c3 zero honeytoken config_error (lovite de pe IP-uri proprii/benign) in 7 zile
   c4 ultimul injection_test trecut si mai nou decat ultimul bump de prompt
-  c5 zero orchestrator cazut/blocat si zero tunel LLM cazut in 7 zile (soc-incidents)
+  c5 zero orchestrator cazut/blocat/esuat/degradat si zero tunel LLM cazut in 7 zile (soc-incidents)
+     si (faza 29) modelul local disponibil in >= 99% din ciclurile care masoara (soc-metrics type=cycle)
   c6 fp_rate < 0.05 pe fiecare regula care poate duce la block_ip_ttl (regulile de retea)
   c7 ultima regresie: F1 pe atac >= 0.90
   c8 ultimul snapshot reusit mai nou de 26 h
@@ -83,6 +84,30 @@ def count_criterion(cid: str, n: int | None, what: str) -> Criterion:
     if n is None:
         return Criterion(id=cid, passed=False, value=None, threshold="0", reason=f"necalculabil: {what}")
     return Criterion(id=cid, passed=n == 0, value=float(n), threshold="0", reason=f"{n} {what} in 7 zile")
+
+
+# Faza 29 (llm-fiabil): alertele care spun "orchestratorul nu judeca" sau "modelul nu raspunde".
+# orchestrator_failing (faza 28) si orchestrator_degraded (faza 29) nu erau numarate (DE_FACUT §5).
+C5_KINDS = ("orchestrator_stalled", "orchestrator_failing", "orchestrator_degraded", "llm_tunnel_down")
+LLM_AVAIL_MIN = 0.99
+
+
+def c5(n_incidents: int | None, cycles_measured: int = 0, cycles_down: int = 0,
+       fallback_verdicts: int = 0) -> Criterion:
+    """Zero incidente de orchestrator/model SI disponibilitatea modelului local >= 99% din ciclurile
+    care o masoara (`llm_available`; ciclurile vechi, fara camp, nu se numara). Verdictele date de
+    rezerva se raporteaza (nu pica criteriul: rezerva nu inchide nimic). Pur."""
+    if n_incidents is None:
+        return count_criterion("c5", None, "orchestrator/tunel LLM cazut")
+    avail = None if not cycles_measured else 1 - cycles_down / cycles_measured
+    ok = n_incidents == 0 and (avail is None or avail >= LLM_AVAIL_MIN)
+    why = f"{n_incidents} orchestrator/tunel LLM cazut, esuat sau degradat in 7 zile"
+    if avail is not None:
+        why += f"; model local disponibil {avail:.2%} din {cycles_measured} cicluri"
+    if fallback_verdicts:
+        why += f"; {fallback_verdicts} verdicte date de modelul de rezerva"
+    return Criterion(id="c5", passed=ok, value=float(n_incidents),
+                     threshold=f"0 si disponibilitate >= {LLM_AVAIL_MIN:.0%}", reason=why[:300])
 
 
 def c4(last_test: dict | None, last_bump: datetime | None) -> Criterion:
@@ -204,11 +229,22 @@ def evaluate(now: datetime) -> ReadinessResult:
     try:
         n = es.count(index="soc-incidents", query={"bool": {"filter": [
             {"term": {"type.keyword": "integrity_alert"}}, _since(now),
-            {"bool": {"should": [{"terms": {"kind.keyword": ["orchestrator_stalled", "llm_tunnel_down"]}},
+            {"bool": {"should": [{"terms": {"kind.keyword": list(C5_KINDS)}},
                                  {"bool": {"filter": [{"term": {"kind.keyword": "service_down"}},
                                                       {"terms": {"subject.keyword": ["soc-orchestrator", "soc-llm-tunnel"]}}]}}],
                       "minimum_should_match": 1}}]}})["count"]
-        crit.append(count_criterion("c5", n, "orchestrator/tunel LLM cazut"))
+        # faza 29: disponibilitatea modelului local din documentele type=cycle
+        try:
+            a = es.search(index="soc-metrics", size=0, query={"bool": {"filter": [
+                {"term": {"type.keyword": "cycle"}}, {"exists": {"field": "llm_available"}}, _since(now)]}},
+                aggs={"down": {"filter": {"term": {"llm_available": False}}},
+                      "fb": {"sum": {"field": "fallback_verdicts"}}}, track_total_hits=True)
+            measured = int(a["hits"]["total"]["value"])
+            down = int(a["aggregations"]["down"]["doc_count"])
+            fb = int(a["aggregations"]["fb"].get("value") or 0)
+        except Exception:  # noqa: BLE001 — campul lipseste inca (orchestrator vechi): doar incidentele
+            measured = down = fb = 0
+        crit.append(c5(n, measured, down, fb))
     except Exception as e:  # noqa: BLE001
         crit.append(count_criterion("c5", None, f"{type(e).__name__}"))
     # c6
