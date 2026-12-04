@@ -95,7 +95,7 @@ def _model(monkeypatch, cls="benign"):
     v = Verdict(investigation_id="11111111-1111-4111-8111-111111111111", source_path="hunt",
                 entity_type="host", entity_id="web-prod", classification=cls, confidence=90,
                 rarity_score=1.0, model_id="m")
-    swap_module(monkeypatch, "hunt_path", types.SimpleNamespace(build_hunt_path=lambda: types.SimpleNamespace(
+    swap_module(monkeypatch, "elasticlab.tier2.hunt_path", types.SimpleNamespace(build_hunt_path=lambda: types.SimpleNamespace(
         invoke=lambda inp, config=None: {"verdict": v, "narrative": "n"})))
 
 
