@@ -76,13 +76,17 @@ RULE_TEMPLATES: dict[str, tuple[WafTemplate, ...]] = {
 # se propun automat: un prefix blocheaza si resursele legitime de sub el.
 
 # Uneltele de scanare recunoscute in User-Agent (multime inchisa; tokenul din regula vine de AICI,
-# nu din telemetrie). CRS_SCANNER_TOKENS: cele pe care CRS 3.3 (913100, scanners-user-agents.data)
-# le prinde deja -> nu se dubleaza (dedus din lista CRS; de verificat pe tinta, vezi pas-29).
+# nu din telemetrie). CRS_SCANNER_TOKENS: cele din scanners-user-agents.data al CRS 3.3.5 (913100),
+# verificat in faza 30 pe pachetul Ubuntu 24.04 (deploy/targets/waf/proba-docker.sh). 913100 doar
+# ADUNA scorul critic (5): CRS blocheaza singur un scanner doar cu pragul de anomalie <= 5, deci
+# tokenul se considera acoperit (nedublat) doar atunci (WAF_CRS_ANOMALY_THRESHOLD, ca la libinjection).
 SCANNER_TOKENS = ("nikto", "sqlmap", "wpscan", "nuclei", "gobuster", "feroxbuster", "ffuf",
                   "dirbuster", "dirsearch", "wfuzz", "masscan", "zgrab", "nmap", "whatweb",
                   "dalfox", "commix", "arachni", "dotdotpwn", "hydra", "katana", "jaeles")
 CRS_SCANNER_TOKENS = frozenset({"nikto", "sqlmap", "wpscan", "dirbuster", "masscan", "nmap",
-                                "whatweb", "commix", "arachni", "dotdotpwn"})
+                                "whatweb", "commix", "arachni", "dotdotpwn",
+                                # faza 30: prezente in CRS 3.3.5, lipseau din lista
+                                "gobuster", "nuclei", "wfuzz", "zgrab"})
 # Cai pe care un BLOCK_PATH ar darama site-ul (WordPress): niciodata blocate exact.
 PROTECTED_PATHS = frozenset({"/", "/index.php", "/wp-login.php", "/xmlrpc.php", "/wp-cron.php",
                              "/wp-admin/", "/wp-admin/admin-ajax.php", "/wp-admin/index.php",
@@ -438,7 +442,10 @@ def candidates_from(facts: list[WebFact], cfg: WafConfig, protected: frozenset[s
             if x not in c.techniques:
                 c.techniques.append(x)
 
-    crs_blocks_libinjection = cfg.crs_threshold <= 5      # 942100/941100 au scorul 5 (critical)
+    # 942100/941100 (libinjection) si 913100 (scanner) au scorul 5 (critical): CRS le blocheaza singur
+    # doar cu pragul <= 5. Peste prag (senzorul: 20, tranzitia soc-crs-enforce.conf: 10000) doar le
+    # jurnalizeaza, deci regula SOC nu e o dublura.
+    crs_blocks_libinjection = cfg.crs_threshold <= 5
     for f in facts:
         allowed = RULE_TEMPLATES.get(f.rule_id, ())
         tgt = target_for(f.host, cfg)
@@ -466,7 +473,7 @@ def candidates_from(facts: list[WebFact], cfg: WafConfig, protected: frozenset[s
             else:      # brute-force pe alta cale de login (cale curata): limita pe calea ei
                 add(WafTemplate.RATE_LIMIT_PATH, tgt, f, path=f.path, limit_per_min=cfg.rate_limit)
         if WafTemplate.BLOCK_USER_AGENT in allowed and f.ua_token:
-            if f.ua_token in CRS_SCANNER_TOKENS:
+            if f.ua_token in CRS_SCANNER_TOKENS and crs_blocks_libinjection:
                 refused.append({"verdict_id": f.verdict_id, "template": "block_user_agent",
                                 "reason": "acoperit de CRS (913100)"})
             else:

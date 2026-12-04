@@ -356,3 +356,18 @@ def test_pagina_waf_arata_retelele_si_opreste_aprobarea(monkeypatch):
     assert "IP-ul acum" not in page and re.search(r"/approve", page)
     monkeypatch.setenv("WAF_BLOCKABLE_NETS", "192.168.10.0/24")
     assert "WAF_BLOCKABLE_NETS refuzat" in c.get("/waf").text
+
+
+# ------------------------------------------------------------------ defectul gasit de proba (CRS 3.3.5)
+
+def test_scanner_prins_de_crs_se_propune_cand_crs_nu_blocheaza_singur():
+    """913100 aduna doar scorul critic (5): cu pragul senzorului (20) sau al tranzitiei (10000) CRS
+    jurnalizeaza scannerul, nu-l blocheaza -> regula SOC nu e o dublura. Cu pragul <= 5, e."""
+    assert {"gobuster", "nuclei", "wfuzz", "zgrab"} <= WAF.CRS_SCANNER_TOKENS
+    rid = next(r for r, ts in WAF.RULE_TEMPLATES.items() if TT.BLOCK_USER_AGENT in ts)
+    f = WAF.WebFact(verdict_id="v1", rule_id=rid, host="srv-web1", ua_token="nikto")
+    for thr, proposed in ((20, True), (10000, True), (5, False)):
+        cands, refused = WAF.candidates_from([f], WAF.WafConfig(crs_threshold=thr), frozenset())
+        got = [c.params.user_agent_token for c in cands if c.template is TT.BLOCK_USER_AGENT]
+        assert got == (["nikto"] if proposed else []), thr
+        assert proposed or any("CRS" in r["reason"] for r in refused)

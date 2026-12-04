@@ -97,12 +97,13 @@ def test_bruteforce_wp_login_da_limita_de_rata_si_ip_cu_ttl_24h():
 
 
 def test_user_agent_de_scanner_din_lista_inchisa_iar_cel_prins_de_crs_nu_se_dubleaza():
-    a1 = alert("soc-web-content-enum", source={"ip": ATK}, user_agent={"original": "gobuster/3.6"})
+    # faza 30: gobuster e in CRS 3.3.5; "prins de CRS" = blocat de CRS singur, doar cu pragul <= 5
+    a1 = alert("soc-web-content-enum", source={"ip": ATK}, user_agent={"original": "feroxbuster/2.10"})
     a2 = alert("soc-web-content-enum", source={"ip": ATK2}, user_agent={"original": "Mozilla/5.00 (Nikto/2.5.0)"})
-    a3 = alert("soc-web-content-enum", source={"ip": ATK2}, user_agent={"original": "curl/8.0 soc-benign/1.0 gobuster"})
-    cs, refused = cands(es_with((None, [a1, a2, a3])))
+    a3 = alert("soc-web-content-enum", source={"ip": ATK2}, user_agent={"original": "curl/8.0 soc-benign/1.0 feroxbuster"})
+    cs, refused = cands(es_with((None, [a1, a2, a3])), WAF.WafConfig(crs_threshold=5))
     uas = [c for c in cs if c.template is T.BLOCK_USER_AGENT]
-    assert [c.params.user_agent_token for c in uas] == ["gobuster"] and uas[0].target == "all"
+    assert [c.params.user_agent_token for c in uas] == ["feroxbuster"] and uas[0].target == "all"
     assert any(r["template"] == "block_user_agent" and "CRS" in r["reason"] for r in refused)
 
 
