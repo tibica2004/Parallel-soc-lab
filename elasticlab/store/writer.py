@@ -60,12 +60,41 @@ def learning_client():
 
 # ---------------- verdicte, audit, urme, cazuri ----------------
 
-def index_verdict(es, doc: dict) -> None:
-    es.index(index=VERDICTS_IDX, document=doc)
+def index_verdict(es, doc: dict, doc_id: str | None = None) -> str:
+    """Fara doc_id: document nou (ca inainte). Cu doc_id (faza 29): o singura data per caz, vezi
+    _put_once; un verdict deja etichetat de om NU se suprascrie."""
+    if doc_id is None:
+        es.index(index=VERDICTS_IDX, document=doc)
+        return "created"
+    return _put_once(es, VERDICTS_IDX, doc_id, doc,
+                     keep=lambda cur: cur.get("ground_truth") is not None or bool(cur.get("label_source")))
 
 
-def index_audit(es, doc: dict) -> None:
-    es.index(index=AUDIT_IDX, document=doc)
+def index_audit(es, doc: dict, doc_id: str | None = None) -> str:
+    if doc_id is None:
+        es.index(index=AUDIT_IDX, document=doc)
+        return "created"
+    return _put_once(es, AUDIT_IDX, doc_id, doc, keep=lambda cur: False)
+
+
+# faza 29 (llm-fiabil): verdict dublat cand cadea scrierea auditului (pas-28, "Gasit si NEREPARAT").
+# Orchestratorul da acum un identificator DETERMINIST per caz (cheia cazului + prima alerta):
+# reluarea unui caz al carui audit a cazut scrie PESTE verdictul orfan (acelasi _id), nu alaturi.
+# Prima scriere: op_type=create; documentul exista deja -> recitit si inlocuit conditionat
+# (if_seq_no), afara de cazul in care `keep` il protejeaza (eticheta umana: principiul 5).
+def _put_once(es, index: str, doc_id: str, doc: dict, keep: Callable[[dict], bool]) -> str:
+    from elasticsearch import ConflictError
+    try:
+        es.index(index=index, id=doc_id, document=doc, op_type="create")
+        return "created"
+    except ConflictError:
+        pass
+    cur = es.get(index=index, id=doc_id)
+    if keep(cur.get("_source") or {}):
+        return "kept"
+    es.index(index=index, id=doc_id, document=doc, if_seq_no=cur["_seq_no"],
+             if_primary_term=cur["_primary_term"])
+    return "replaced"
 
 
 def index_trace(es, doc: dict) -> None:
