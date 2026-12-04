@@ -678,6 +678,15 @@ def main() -> int:
         print("--iesire trebuie sa fie in directorul proiectului")
         return 1
     out_dir.mkdir(parents=True, exist_ok=True)
+    # faza 30: retentia rapoartelor din data/tier3 (TIER3_RETENTION_DAYS, implicit 30, 0 = oprit);
+    # doar fisierele generate cunoscute, doar in data/tier3. Esecul ei nu opreste pasul.
+    try:
+        from elasticlab.tier3 import retention
+        pr = retention.prune_tier3_dir(out_dir)
+        if pr is not None:
+            print(pr.line(retention.retention_days(), "data/tier3"))
+    except Exception as e:  # noqa: BLE001
+        print(f"[retentie] data/tier3: eroare {type(e).__name__}")
 
     def save(prefix: str, obj) -> None:
         path = out_dir / f"{prefix}-{datetime.now():%Y-%m-%d-%H%M}.json"
