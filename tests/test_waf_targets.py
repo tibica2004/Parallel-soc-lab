@@ -21,7 +21,9 @@ def test_fisierul_din_depozit_se_incarca_si_srv_web1_e_dezactivat():
     w1 = c.get("srv-web1")
     assert w1 is not None and w1.ip == "192.168.10.170" and w1.enabled is False
     assert w1.waf == "modsecurity2" and w1.ssh_user == "soc-waf"
-    assert c.enabled() == [] and c.soc_host == "192.168.10.121"
+    # din 2026-12-07 SOC-ul ruleaza pe Srv-AISOC; es-node-1 (Elastic) ramane in never_block
+    assert c.enabled() == [] and c.soc_host == "192.168.40.10"
+    assert "192.168.10.121" in c.never_block
     # srv-web2/3 sunt doar exemple comentate
     assert [t.name for t in c.targets] == ["srv-web1"]
 

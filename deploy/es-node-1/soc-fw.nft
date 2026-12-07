@@ -19,10 +19,11 @@ table inet soc_fw {
         type ipv4_addr
         elements = { 172.20.99.220, 192.168.62.206 }
     }
-    # Cine scrie direct in ES: Elastic Agent de pe web-prod (output Fleet) si benign-gen.
+    # Cine scrie direct in ES: Elastic Agent de pe web-prod (output Fleet), benign-gen si, din
+    # 2026-12-07, SOC-ul de pe Srv-AISOC (192.168.40.10, soc-net).
     set es_clients_v4 {
         type ipv4_addr
-        elements = { 192.168.10.138, 192.168.10.150 }
+        elements = { 192.168.10.138, 192.168.10.150, 192.168.40.10 }
     }
 
     chain input {
@@ -39,13 +40,16 @@ table inet soc_fw {
         ip saddr @admin_v4 tcp dport { 22, 8088 } accept
         # Elastic Agent -> Fleet Server (doar din es-net).
         ip saddr 192.168.10.0/24 tcp dport 8220 accept
+        # SOC-ul de pe Srv-AISOC citeste starea Fleet (FLEET_STATUS_URL).
+        ip saddr 192.168.40.10 tcp dport 8220 accept
         limit rate 10/minute log prefix "soc-fw-drop " level info
     }
 
     chain forward_guard {
         type filter hook forward priority filter - 10; policy accept;
         iifname "ens3" ct state new tcp dport 9200 ip saddr != @es_clients_v4 drop
-        iifname "ens3" ct state new tcp dport 5601 ip saddr != @admin_v4 drop
+        # Kibana: administrarea + SOC-ul de pe Srv-AISOC (etichete si inchideri prin API).
+        iifname "ens3" ct state new tcp dport 5601 ip saddr != { 172.20.99.220, 192.168.62.206, 192.168.40.10 } drop
         iifname "ens3" ct state new meta nfproto ipv6 tcp dport { 9200, 5601 } drop
     }
 }

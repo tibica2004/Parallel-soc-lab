@@ -287,3 +287,11 @@ semnalate, tokenuri in timp constant, login fara diferenta de timp), langgraph 1
 Stare 2026-12-04: 2851 de teste trecute, 2 sarite; import-linter 8/8 fara exceptii; prompt_set neschimbat
 23664c93b9cd; shellcheck curat. NIMIC aplicat pe hosturi. Poarta DATORATA (LENT, lacatul GPU, `monitored:`
 la activare). Detalii si pasii omului: docs/pasi/pas-30.md.
+
+## Faza 31 — mutarea SOC-ului pe Srv-AISOC (`faza-31-mutare-aisoc`, operare)
+
+2026-12-07, fara schimbari de cod: SOC-ul (faza 30, main @ 59ce66c) a fost instalat pe Srv-AISOC
+(192.168.40.10, soc-net) cu `deploy/install.sh`; es-node-1 a ramas doar cu Elasticsearch, Kibana si Fleet.
+In depozit: `config/targets.yml` (`soc_host` = Srv-AISOC, es-node-1 in `never_block`, soc-net in
+`own_nets`), `deploy/es-node-1/soc-fw.nft` (Srv-AISOC pe 9200 / 5601 / 8220) si documentatia.
+Detalii, adrese si revenirea: docs/pasi/pas-31-mutare-aisoc.md.

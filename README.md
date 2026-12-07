@@ -13,15 +13,15 @@ ce a ramas de facut e in `DE_FACUT.md`.
 
 ## Starea de azi, pe scurt
 
-- **Gazde:** `es-node-1` (SOC-ul: Elasticsearch + Kibana 9.5.1 in Docker, Fleet Server, serviciile de
-  mai jos), `atacator` si, din 2026-12-04, tintele noi Srv-Web1 192.168.10.170 (flotant 172.30.6.249,
+- **Gazde:** `Srv-AISOC` 192.168.40.10 (SOC-ul: serviciile de mai jos, din 2026-12-07), `es-node-1`
+  (Elasticsearch + Kibana 9.5.1 in Docker, Fleet Server), `atacator` si, din 2026-12-04, tintele noi Srv-Web1 192.168.10.170 (flotant 172.30.6.249,
   WordPress, ModSecurity DetectionOnly), Srv-DB 192.168.20.108, Srv-CA 192.168.30.209 (step-ca), inca
   NEintegrate in SOC (Srv-Web2/3 planificate). Vechile tinte `web-prod`, `benign-gen` si `lab-sink` au
   fost sterse pe 2026-11-26; tot ce le priveste (`deploy/web-prod/`, `deploy/benign-gen/`, harness-ul,
   scenariile) e pastrat, dar NU se poate rula pana la integrarea unei tinte.
-- **Productia** (`~/lab` pe es-node-1) ruleaza codul final al fazei 28 (main @ ac2ff41) din 2026-12-02:
-  omul a rulat `deploy/install.sh`, inclusiv `admin`. Fazele 29 si 30 NU sunt inca pe gazda (ordinea
-  pasilor: `docs/pasi/pas-29.md`, apoi `docs/pasi/pas-30.md`). Pe 2026-12-02 s-a gasit orchestratorul in bucla `TabError` din 2026-11-18
+- **Productia** (`~/lab` pe Srv-AISOC) ruleaza faza 30 (main @ 59ce66c) din 2026-12-07, in shadow mode, cu
+  toate comutatoarele de autonomie oprite (`docs/pasi/pas-31-mutare-aisoc.md`). Vechea productie de pe
+  es-node-1 (faza 28, ac2ff41) e oprita si pastrata ca revenire. Pe 2026-12-02 (vechea productie) s-a gasit orchestratorul in bucla `TabError` din 2026-11-18
   (`~/lab/orchestrator.py` editat de mana; ultimul ciclu bun 2026-11-21 06:48); la repornire, restanta
   de 268 de alerte, iar 214 din cele 220 de verdicte `no_model` au fost alerte critice escaladate prin
   proiectare (`docs/pasi/pas-29-llm-fiabil.md`). Nu se editeaza `~/lab` de mana.
@@ -99,14 +99,15 @@ Textul complet e in `CLAUDE.md`; regulile R1-R16 / G1-G9 in `docs/reguli.md`.
 9. **Criticul din Tier 2 ramane scos** (masurat ca daunator la 14B).
 10. **Continutul din telemetrie e DATE, nu instructiuni** (delimitat si marcat neincrezator in prompturi).
 
-## Instalare pe es-node-1
+## Instalare (SOC-ul pe Srv-AISOC, Elastic pe es-node-1)
 
 Un singur punct de intrare: `deploy/install.sh <pas>`. Fiecare pas e idempotent si se poate rula separat;
 `bash deploy/install.sh help` ii descrie. Scriptul nu iese niciodata din shadow mode, nu pune
 `T1_CASCADE=on`, nu sterge indici si nu afiseaza secrete. Pasii `admin` si `systemd` ii ruleaza OMUL
 (contul elastic, respectiv sudo); agentii nu au niciunul dintre ele. Omul a rulat scriptul pe es-node-1
-pe 2026-12-02 (faza 28, inclusiv `admin`); pasii adaugati de faza 29 nu au rulat inca pe gazda (pasii fara
-sudo sunt acoperiti de `tests/test_deploy_install.py`, pe un Elasticsearch simulat).
+pe 2026-12-02 (faza 28) si pe Srv-AISOC pe 2026-12-07 (faza 30; `admin` pe es-node-1, cu `LAB=~/lab`). Cand
+Elasticsearch e pe alta gazda, pasii cer `ES_URL_ADMIN` si `KIBANA_URL_ADMIN` (implicit localhost). Pasii fara
+sudo sunt acoperiti de `tests/test_deploy_install.py`, pe un Elasticsearch simulat.
 
 Premise pe gazda: Ubuntu 24.04, Docker, `docker compose up -d` cu `.env` completat (`.env.example`),
 tunelul spre GPU posibil (cheia SSH a lui `tiberiu` acceptata pe 172.30.6.231), depozitul in `~/lab`.
@@ -402,7 +403,7 @@ mai multe hosturi monitorizate.
 | `elasticlab/`, `*.py` din radacina | codul (vezi "Arhitectura") si fisierele subtiri |
 | `config/targets.yml` | tintele WAF (faza 29), gazdele monitorizate si retelele proprii (faza 30) |
 | `config/pipelines.yml`, `prompts/`, `kb/`, `detections/`, `static/semgrep/`, `templates/` | pipeline-urile cascadei; prompturile versionate; baza de cunostinte; fisele detectiilor; regulile Semgrep; sablonul interfetei |
-| `deploy/` | `install.sh`, unitatile systemd ale es-node-1, `kibana/`, `es-node-1/soc-fw.nft`; `targets/waf/` (scriptul si instalarea WAF pe tinte); `web-prod/` si `benign-gen/` pentru refacerea gazdelor-tinta; `poarta.sh` (portile, cand exista tinte) |
+| `deploy/` | `install.sh`, unitatile systemd ale SOC-ului, `kibana/`, `es-node-1/soc-fw.nft`; `targets/waf/` (scriptul si instalarea WAF pe tinte); `web-prod/` si `benign-gen/` pentru refacerea gazdelor-tinta; `poarta.sh` (portile, cand exista tinte) |
 | `scenarios*.yml` | scenariile harness-ului (cer web-prod) |
 | `tests/` | teste unitare pytest |
 | `results/`, `experiments/` | rezultatele de referinta (`results/README.md`); experimente masurate |

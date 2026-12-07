@@ -13,22 +13,25 @@
 # pe tinte (comanda in pas-29-waf-livrare.md). soc_host e mereu inclus.
 schema_version: 1
 
-# es-node-1: sursa conexiunilor SSH de livrare (from= in authorized_keys pe tinta).
-soc_host: 192.168.10.121
+# Gazda SOC-ului: sursa conexiunilor SSH de livrare (from= in authorized_keys pe tinta).
+# Din 2026-12-07 SOC-ul ruleaza pe Srv-AISOC (soc-net); inainte, pe es-node-1 (192.168.10.121).
+soc_host: 192.168.40.10
 
 # Comune tuturor tintelor (pe langa soc_host). Adauga aici IP-ul statiei de administrare a omului.
 never_block:
   - 127.0.0.1
   - ::1
+  - 192.168.10.121      # es-node-1: Elasticsearch, Kibana, Fleet Server
 
 # faza 30 (waf-retele): retelele PROPRII ale SOC-ului si ale tintelor. O retea declarata blocabila
 # (WAF_BLOCKABLE_NETS in soc.env, ex. reteaua atacatorului 10.10.0.0/24) care atinge una dintre ele,
 # soc_host sau IP-ul unei tinte e REFUZATA la incarcare. Nu intra in preambulul de pe tinte.
-# 192.168.20/30: prefixul /24 e presupus (Srv-DB, Srv-CA); de verificat in OpenStack.
+# Prefixele /24 verificate in OpenStack pe 2026-12-07 (es-subnet, db-subnet, CA-subnet, soc-subnet).
 own_nets:
-  - 192.168.10.0/24     # es-net: es-node-1 .121, Srv-Web1 .170
+  - 192.168.10.0/24     # es-net: es-node-1 .121 (Elastic), Srv-Web1 .170
   - 192.168.20.0/24     # Srv-DB 192.168.20.108
   - 192.168.30.0/24     # Srv-CA 192.168.30.209
+  - 192.168.40.0/24     # soc-net: Srv-AISOC .10 (SOC-ul, din 2026-12-07)
   - 172.30.6.0/24       # IP-urile flotante OpenStack (es-node-1 .106, Srv-Web1 .249)
 
 targets:

@@ -1,19 +1,26 @@
 # DE_FACUT — singura lista de puncte deschise
 
-Stare la 2026-12-04 (dupa faza 30). Aici ajunge tot ce nu e terminat; istoricul (ce s-a facut, cand si de ce) e in
+Stare la 2026-12-07 (faza 30 instalata pe Srv-AISOC). Aici ajunge tot ce nu e terminat; istoricul (ce s-a facut, cand si de ce) e in
 `docs/faze.md`, `docs/pasi/stare.md` si `docs/pasi/de-facut-2026-11.md` (lista veche, inghetata).
 Se bifeaza pe masura ce se termina. Regulile raman cele din `CLAUDE.md`: orice regresie la poarta =
 oprire si raport; comenzile pe hosturi le ruleaza sau le aproba omul; shadow mode ramane pornit.
 
-Productia (`~/lab` pe es-node-1) ruleaza codul final al fazei 28 (main @ ac2ff41) din 2026-12-02: omul a
-rulat `deploy/install.sh`, inclusiv `admin` (`soc-buckets`, `soc-learning-audit`,
-`ES_LEARNING_WRITER_API_KEY`, `KIBANA_ALERT_TAGS_API_KEY` exista). Faza 29 (ramura `faza-29-integrare`)
-NU e inca pe gazda: ordinea pasilor si activarea sunt in `docs/pasi/pas-29.md`. Faza 30 (curatenie si
-datorii de cod, 2026-12-04) e pe GitHub main odata cu faza 29: `docs/pasi/pas-30.md`. In fiecare sectiune,
-punctele sunt in ordinea prioritatii.
+Productia (`~/lab` pe Srv-AISOC 192.168.40.10) ruleaza faza 30 (main @ 59ce66c) din 2026-12-07, in shadow
+mode, cu toate comutatoarele de autonomie off: omul a rulat `install.sh admin` (pe es-node-1, cu `LAB=~/lab`),
+apoi `config`, `systemd` si `verify` pe Srv-AISOC (`docs/pasi/pas-31-mutare-aisoc.md`). Pe es-node-1 raman
+Elasticsearch, Kibana si Fleet; vechea productie (faza 28, ac2ff41) e oprita si pastrata ca revenire.
+Activarea fazei 29: `docs/pasi/pas-29.md`. In fiecare sectiune, punctele sunt in ordinea prioritatii.
 
-## 1. Securitate si igiena pe gazda (omul, es-node-1)
+## 1. Securitate si igiena pe gazda (omul, es-node-1 si Srv-AISOC)
 
+- [ ] **Curatenia dupa mutarea pe Srv-AISOC** (2026-12-07), dupa 1-2 zile fara probleme: cheia lui
+      es-node-1 scoasa din `~/.ssh/authorized_keys` pe Srv-AISOC (pusa doar pentru rsync); regula `soc-app`
+      22 din security group-ul `server-web1` stearsa (SSH ramane prin es-node-1). `tiberiu` pe Srv-AISOC nu
+      vede tot jurnalul: `sudo usermod -aG systemd-journal tiberiu`.
+- [ ] `deploy/es-node-1/soc-fw.nft` si `/etc/soc/soc-fw.nft` difera inca: depozitul are `192.168.62.206`
+      (laptopul) in `admin_v4` si nu are regula TEMPORAR de SSH. De reconciliat la urmatoarea aplicare.
+- [ ] Traficul Srv-AISOC -> es-node-1 (9200, 5601, 8220) trece intre subretele in clar, cu cheile API:
+      inca un motiv pentru TLS (punctul de mai jos).
 - [ ] **Regula temporara din firewall**: `/etc/soc/soc-fw.nft` are "TEMPORAR 2026-11-25" =
       `tcp dport 22 accept` de oriunde. De scos (SSH ramane doar din `admin_v4`), cu
       `deploy/soc-fw-apply.sh` (stergere automata dupa 10 minute daca nu confirmi).
@@ -25,8 +32,8 @@ punctele sunt in ordinea prioritatii.
       `LABEL_UI_HTTPS` / `LABEL_UI_FORWARDED_ALLOW_IPS` / `LABEL_UI_ORIGINS` pentru un proxy TLS.
 - [ ] **Repornire in asteptare din 2026-11-25** (`/var/run/reboot-required`): o fereastra planificata,
       apoi `bash deploy/install.sh verify`.
-- [ ] `soc-backup-pull` / `soc-static` raman "failed" de dinainte de `data/targets-absent`:
-      `sudo systemctl reset-failed soc-backup-pull soc-static`.
+- [x] `soc-backup-pull` / `soc-static` raman "failed" de dinainte de `data/targets-absent`: nu mai
+      conteaza, unitatile de pe es-node-1 sunt dezactivate din 2026-12-07.
 - [ ] **ES galben**: un singur nod, dar replicile nu sunt 0. `deploy/install.sh admin-extra` (replici 0,
       retentie ILM, politica de snapshot cu indicii noi) si `deploy/install.sh snapshot-test`.
 - [ ] `es_clients_v4` din `soc-fw.nft` listeaza inca IP-urile masinilor sterse (192.168.10.138, .150):
@@ -87,7 +94,7 @@ punctele sunt in ordinea prioritatii.
 Implicit totul ramane off: codul nou fara niciun flag schimbat se comporta ca faza 28, cu doua
 exceptii voite (amanarea `LLM_DEFER=on` si ordinea cazurilor).
 
-- [ ] `deploy/install.sh admin` (contul elastic) INAINTE de codul nou: mapping-urile noi (soc-buckets,
+- [x] (2026-12-07, odata cu mutarea pe Srv-AISOC) `deploy/install.sh admin` (contul elastic) INAINTE de codul nou: mapping-urile noi (soc-buckets,
       soc-metrics, verdicts-history), indexul `soc-waf-rules`, cheile `KIBANA_ALERT_CLOSE_API_KEY`,
       `ES_WAF_WRITER_API_KEY`, `ES_WAF_READER_API_KEY`; apoi `checkout`, `config`, `systemd` (sudo, aduce
       `soc-waf-push.timer`, `soc-exposure` fara `-`), `verify`.
@@ -115,7 +122,7 @@ Tintele noi exista (2026-12-04) dar nu sunt integrate in SOC. Refacerea vechilor
 `docs/migrare.md`, `deploy/web-prod/README.md`, `deploy/benign-gen/setup.sh`, `docs/pasi/pas-00.md` ... `pas-13-completari.md`.
 
 - [ ] **Onboarding Srv-Web1** (192.168.10.170, flotant 172.30.6.249; `docs/pasi/pas-29-waf-livrare.md`,
-      sectiunea 5): security group (SSH doar de la es-node-1), Elastic Agent 9.5.1 + Custom Logs
+      sectiunea 5): security group (SSH doar de la Srv-AISOC 192.168.40.10 = `soc_host`), Elastic Agent 9.5.1 + Custom Logs
       `soc.waf_apply`, tuning-ul CRS, cheia `~/.ssh/soc-waf-push`, `deploy/targets/waf/install.sh`,
       known_hosts verificat, canarul (gol -> log -> deny), motorul On, apoi `enabled: true` in
       `config/targets.yml`.
@@ -145,6 +152,10 @@ Tintele noi exista (2026-12-04) dar nu sunt integrate in SOC. Refacerea vechilor
 
 ## 5. Datorii de cod (nu blocheaza productia)
 
+- [ ] Implicitele din cod indica inca es-node-1 (mediul / configul le suprascriu, deci productia merge):
+      `soc_host` in `elasticlab/ops/targets.py` si `--host` in `label_ui.py` (192.168.10.121), mesajul
+      `pe es-node-1` / `host='es-node-1'` din `deploy/soc-notify-failure@.service` (Discord). De schimbat
+      odata cu testele lor; unitatea cere `install.sh systemd`, altfel `verify` o vede diferita.
 - [x] Eticheta Kibana separata pentru motivele `investigate`: `soc-decizie:de-investigat` (faza 30).
 - [x] `_id` determinist si pentru constatarile LENT (faza 30; poarta datorata, sectiunea 2).
 - [x] Lacat GPU intre procese (faza 30: `LLM_GPU_SLOTS=1`, `data/llm-gpu.lock.<i>`); OpenClaw ramane
