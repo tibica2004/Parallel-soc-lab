@@ -1,0 +1,326 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wafm.licenta.dev/schema/waf-decision-v1.json",
+  "title": "waf-decision/1",
+  "description": "Formatul comun de decizie: il emit la fel SOC-ul propriu si puntea Arcanna.ai. Obiectul `decision` urmeaza raspunsul Arcanna GET /api/v1/events/{job_id}/{event_id}; obiectul `event` duce faptele alertei in campuri ECS. Nu contine reguli WAF: regulile le face doar WAF Manager-ul, din catalogul lui inchis.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "decision",
+    "event"
+  ],
+  "properties": {
+    "format": {
+      "const": "waf-decision/1"
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "job_id",
+        "event_id",
+        "result_label",
+        "confidence_score",
+        "decided_at"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "soc",
+            "arcanna"
+          ],
+          "description": "Cine a decis. Trebuie sa fie sursa cheii API folosite."
+        },
+        "job_id": {
+          "$ref": "#/$defs/ident",
+          "description": "Arcanna: id-ul job-ului (ca text). SOC: numele caii (ex. soc-tier1)."
+        },
+        "event_id": {
+          "$ref": "#/$defs/ident",
+          "description": "Arcanna: event_id. SOC: id-ul verdictului."
+        },
+        "result": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+          "description": "Eticheta bruta a sursei (Arcanna: result, ex. drop_alert). Doar pentru audit."
+        },
+        "result_label": {
+          "enum": [
+            "Escalate",
+            "Drop",
+            "Investigate"
+          ],
+          "description": "Decizia. Aceleasi trei etichete la Arcanna si la SOC (faza 29)."
+        },
+        "confidence_score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "bucket_id": {
+          "$ref": "#/$defs/ident",
+          "description": "Grupul (bucket) in care a cazut evenimentul."
+        },
+        "bucket_state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[^\u0000-\u001f\u007f-\u009f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*$",
+          "description": "Arcanna: bucket_state (ex. new). Doar pentru audit."
+        },
+        "outlier": {
+          "type": "boolean"
+        },
+        "decided_at": {
+          "$ref": "#/$defs/date",
+          "description": "Momentul deciziei. Respinsa daca e in viitor (peste max_clock_skew_s) sau mai veche de max_age_h."
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "@timestamp",
+        "host"
+      ],
+      "description": "Faptele alertei, in campuri ECS. Sunt date controlate de atacator: Manager-ul le valideaza strict si le foloseste doar ca parametri de sablon.",
+      "properties": {
+        "@timestamp": {
+          "$ref": "#/$defs/date"
+        },
+        "alert": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ident"
+            },
+            "index": {
+              "type": "string",
+              "pattern": "^[a-z0-9._-]{1,128}$"
+            }
+          }
+        },
+        "rule": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[^\u0000-\u001f\u007f-\u009f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*$"
+            }
+          }
+        },
+        "threat": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "technique"
+          ],
+          "properties": {
+            "technique": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^T[0-9]{4}(\\.[0-9]{3})?$"
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                }
+              }
+            }
+          }
+        },
+        "host": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name"
+          ],
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/hostname"
+            }
+          }
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ip"
+          ],
+          "properties": {
+            "ip": {
+              "type": "string",
+              "anyOf": [
+                {
+                  "format": "ipv4"
+                },
+                {
+                  "format": "ipv6"
+                }
+              ],
+              "description": "IPv4 sau IPv6, adresa (nu retea)."
+            }
+          }
+        },
+        "url": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "$ref": "#/$defs/hostname"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 2048,
+              "pattern": "^[^\u0000-\u001f\u007f-\u009f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*$"
+            },
+            "query": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 4096,
+              "pattern": "^[^\u0000-\u001f\u007f-\u009f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*$"
+            }
+          }
+        },
+        "http": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "request": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "pattern": "^[A-Z]{1,16}$"
+                }
+              }
+            },
+            "response": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "status_code": {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 599
+                }
+              }
+            }
+          }
+        },
+        "user_agent": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "original": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 1024,
+              "pattern": "^[^\u0000-\u001f\u007f-\u009f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*$"
+            }
+          }
+        },
+        "waf": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Ce a vazut WAF-ul tintei (nu e camp ECS standard).",
+          "properties": {
+            "engine": {
+              "enum": [
+                "modsecurity2",
+                "modsecurity3",
+                "coraza"
+              ]
+            },
+            "rule_ids": {
+              "type": "array",
+              "maxItems": 50,
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 99999999
+              },
+              "uniqueItems": true
+            },
+            "blocked": {
+              "type": "boolean"
+            }
+          }
+        },
+        "attack": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ],
+          "description": "Indiciu optional al sursei. Manager-ul il verifica fata de rule_ids si rule.name; nu e crezut pe cuvant.",
+          "properties": {
+            "type": {
+              "enum": [
+                "sqli",
+                "xss",
+                "lfi",
+                "rce",
+                "scanner",
+                "bruteforce",
+                "other"
+              ]
+            },
+            "arg": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.\\[\\]-]{1,64}$",
+              "description": "Numele argumentului atacat (nu valoarea)."
+            }
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 2000,
+      "pattern": "^[^\u0000-\b\u000b-\u001f\u007f-\u009f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*$",
+      "description": "Text liber, doar pentru audit (\\n si \\t permise). Nu ajunge niciodata intr-o regula."
+    }
+  },
+  "$defs": {
+    "ident": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "date": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-5][0-9](\\.[0-9]{1,9})?([Zz]|[+-][0-9]{2}:[0-9]{2})$",
+      "description": "RFC 3339 strict (fara spatiu, fara secunda 60, offset cu ':'). Manager-ul o trunchiaza la milisecunda."
+    },
+    "hostname": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,62}(\\.[A-Za-z0-9][A-Za-z0-9-]{0,62})*$"
+    }
+  }
+}

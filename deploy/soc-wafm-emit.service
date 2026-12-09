@@ -1,0 +1,37 @@
+[Unit]
+Description=Agentic SOC - faza 33: emitatorul deciziilor SOC spre WAF Manager (WAFM_EMIT=off|shadow|on), la 1 min
+After=network-online.target
+Wants=network-online.target
+OnFailure=soc-notify-failure@%n.service
+
+[Service]
+Type=oneshot
+User=tiberiu
+WorkingDirectory=/home/tiberiu/lab
+EnvironmentFile=/home/tiberiu/lab/soc.env
+Environment=PYTHONUNBUFFERED=1
+# WAFM_EMIT (soc.env, implicit off): off = nimic; shadow = construieste deciziile + audit (would_emit),
+# nu trimite; on = coada durabila data/wafm-outbox + trimitere HTTPS cu certificat de client si cheie API
+# (WAFM_URL, WAFM_KEY_FILE, WAFM_CA_FILE, WAFM_CLIENT_CERT, WAFM_CLIENT_KEY; docs/pasi/pas-33-emitator-waf.md).
+# SHADOW_MODE e FORTAT true, ca la toate unitatile; emitatorul nu actioneaza pe gazde: trimite decizii,
+# iar WAF Manager-ul face din ele doar reguli shadow (enforce = omul, in Manager).
+# Kill switch: data/wafm-emit.disabled (nimic citit, nimic trimis; coada ramane).
+ExecStart=/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python -m elasticlab.ops.wafm_emit
+TimeoutStartSec=4min
+Nice=10
+# Intarire comuna: sistem de fisiere read-only in afara de ReadWritePaths, fara privilegii noi.
+# Aplicatia sta in /home (ProtectHome=read-only, nu yes) si scrie doar sub data/ (coada, cursorul).
+# Cheia API si certificatul de client se citesc (fisiere 0600 ale utilizatorului), nu se scriu.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/tiberiu/lab/data
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+UMask=0077

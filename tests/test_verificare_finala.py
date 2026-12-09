@@ -299,7 +299,8 @@ def test_caile_de_stare_documentate_sunt_sub_data():
     trebuie sa stea in data/. Caile documentate ca exemplu sunt cele implicite din cod."""
     text = (ROOT / "soc.env.example").read_text()
     paths = dict(re.findall(r"^#?\s*([A-Z][A-Z0-9_]*(?:_STATE|_DIR|_FILE))=(\S+)$", text, re.M))
-    read_only = {"GUIDES_DIR", "SOC_KILL_FILE"}           # doar citite de servicii
+    read_only = {"GUIDES_DIR", "SOC_KILL_FILE",           # doar citite de servicii
+                 "WAFM_KEY_FILE", "WAFM_CA_FILE"}         # faza 33: cheia API si CA-ul (in afara data/)
     assert len(paths) >= 8
     for name, path in paths.items():
         if name in read_only:

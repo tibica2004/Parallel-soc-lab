@@ -1,0 +1,10 @@
+[Unit]
+Description=Agentic SOC - faza 33: emitatorul deciziilor spre WAF Manager, la un minut
+
+[Timer]
+OnCalendar=*:0/1
+RandomizedDelaySec=10s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

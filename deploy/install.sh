@@ -82,7 +82,7 @@ HELPER_SCRIPTS=(soc-backup-pull.sh soc-backup-restore-test.sh)
 # Unitati din deploy/ care NU se instaleaza de aici: firewall-ul are calea lui, cu plasa de siguranta.
 SKIP_UNITS=(soc-fw.service)
 # Unitati scoase din depozit: pasul systemd le opreste si le sterge daca sunt instalate, verify le
-# semnaleaza. Faza 33: livrarea WAF (soc-waf-push) a fost scoasa.
+# semnaleaza. Faza 33: livrarea WAF (soc-waf-push) a fost inlocuita de emitatorul soc-wafm-emit.
 RETIRED_UNITS=(soc-waf-push.timer soc-waf-push.service)
 
 usage() { sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//'; }
@@ -424,7 +424,7 @@ step_admin() {
   # faza 29 (autoinchidere): cheia inchiderii automate a alertelor (optionala; nu e in REQUIRED_KEYS)
   admin_close_key
   # Faza 33: indexul soc-waf-rules si cheile soc-waf-writer / soc-waf-reader (faza 29) nu se mai
-  # creeaza: SOC-ul nu mai face reguli WAF. 
+  # creeaza: SOC-ul nu mai face reguli WAF. Emitatorul (soc-wafm-emit) citeste cu ES_READER_API_KEY.
 
   say "admin: verificarea cheilor (apeluri fara efect)"
   check_keys || die "o cheie nu are drepturile asteptate (vezi mai sus)"
@@ -953,6 +953,12 @@ step_config() {
   set_default SOC_BUS inprocess
   set_default CASCADE_KILL_FILE "$KILL_FILE"
   set_default SOC_MODELS_DIR "$LAB/data/models"
+  # faza 33: emitatorul deciziilor spre WAF Manager porneste OPRIT; shadow/on le pune omul.
+  set_default WAFM_EMIT off
+  case "$(get_env WAFM_EMIT)" in
+    off|shadow|on) ;;
+    *) die "WAFM_EMIT are o valoare necunoscuta in soc.env (permise: off, shadow, on)" ;;
+  esac
   ! has_env WAF_PUSH || note "WAF_PUSH (faza 29) din soc.env nu mai are efect: livrarea WAF a fost scoasa in faza 33"
   # Cheia sesiunilor interfetei: fara ea, fiecare repornire a soc-label-ui delogheaza pe toata
   # lumea. Generata o singura data (lipsa sau CHANGE_ME), direct in soc.env, NEAFISATA.
@@ -1180,6 +1186,27 @@ step_verify() {
     *)      bad "modul cascadei nu se poate citi din cod" ;;
   esac
   [ ! -e "$ABSENT_FILE" ] || note "data/targets-absent exista: backup-pull, restore-test si static se sar (gazdele-tinta lipsesc)"
+  # faza 33: emitatorul deciziilor spre WAF Manager si fisierele lui (doar existenta si drepturile;
+  # valorile nu se afiseaza). Verificarea completa, fara retea: python -m elasticlab.ops.wafm_emit --verifica
+  case "$(get_env WAFM_EMIT 2>/dev/null || true)" in
+    ""|off) ok "emitatorul WAF Manager: off" ;;
+    shadow|on)
+      warnf "emitatorul WAF Manager: $(get_env WAFM_EMIT) (pus de om)"
+      for k in WAFM_URL WAFM_KEY_FILE WAFM_CA_FILE WAFM_CLIENT_CERT WAFM_CLIENT_KEY; do
+        has_env "$k" || bad "WAFM_EMIT != off, dar $k lipseste din soc.env"
+      done
+      for k in WAFM_KEY_FILE WAFM_CLIENT_KEY; do
+        f=$(get_env "$k" 2>/dev/null || true)
+        [ -z "$f" ] || { [ -r "$f" ] && case "$(stat -c %a "$f")" in 600|400|640|440) true ;; *) false ;; esac; } \
+          || bad "$k: fisierul lipseste, nu se poate citi sau e accesibil altora (cere 0600 / 0400 / 0640)"
+      done
+      for k in WAFM_CA_FILE WAFM_CLIENT_CERT; do
+        f=$(get_env "$k" 2>/dev/null || true)
+        [ -z "$f" ] || [ -r "$f" ] || bad "$k: fisierul lipseste sau nu se poate citi"
+      done ;;
+    *) bad "WAFM_EMIT are o valoare necunoscuta" ;;
+  esac
+  [ ! -e "$LAB/data/wafm-emit.disabled" ] || note "data/wafm-emit.disabled exista: emitatorul nu trimite nimic"
   for k in WAF_PUSH ES_WAF_WRITER_API_KEY ES_WAF_READER_API_KEY; do
     ! has_env "$k" || note "$k (faza 29) e inca in soc.env, dar nu mai e folosit din faza 33: scoate-l"
   done
@@ -1243,6 +1270,13 @@ step_verify() {
       esac
     done
     ok "indici verificati: ${#REQUIRED_INDICES[@]}"
+    # faza 33: emitatorul WAF citeste si alertele (dovezile verdictelor) cu aceeasi cheie
+    case "$(get_env WAFM_EMIT 2>/dev/null || true)" in
+      shadow|on)
+        c=$(kcode ES_READER_API_KEY "$ES/.alerts-security.alerts-*/_count")
+        [ "$c" = 200 ] && ok "ES_READER_API_KEY citeste alertele de securitate (emitatorul WAF)" \
+          || bad "ES_READER_API_KEY nu citeste .alerts-security.alerts-* (HTTP $c): emitatorul WAF nu vede faptele" ;;
+    esac
     if out=$(check_mappings 2>&1); then ok "mapping-urile cascadei si ale intrarii sunt la locul lor"; else bad "mapping-uri lipsa sau cu alt tip:$out"; fi
   else
     bad "ES_READER_API_KEY lipseste: indicii nu se pot verifica"
@@ -1277,6 +1311,9 @@ step_rollback() {
   printf 'off' | set_env T1_CASCADE && ok "T1_CASCADE=off in soc.env (efect la urmatoarea repornire)"
   # faza 29 (autoinchidere): oprirea de urgenta a inchiderii automate (efect de la cazul urmator)
   touch "$LAB/data/autonomy-auto-close.disabled" && ok "data/autonomy-auto-close.disabled pus (inchiderea automata oprita)"
+  # faza 33: oprirea emitatorului spre WAF Manager (nicio decizie noua trimisa; efect de la rularea
+  # urmatoare). Regulile deja facute de Manager raman: le retrage omul din Manager (POST /v1/rules/{id}/retire).
+  touch "$LAB/data/wafm-emit.disabled" && ok "data/wafm-emit.disabled pus (emitatorul WAF Manager oprit)"
 
   say "rollback 2. Bucla de invatare (unitatile soc-learn*)"
   if [ "$do_systemd" = 1 ]; then
