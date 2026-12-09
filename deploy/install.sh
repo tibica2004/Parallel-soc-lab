@@ -32,8 +32,7 @@
 #   rollback     oprirea cascadei invatate (fara sudo): data/cascade-off + T1_CASCADE=off; afiseaza
 #                comenzile omului pentru restul (unitati, chei, codul vechi). Optiuni: --systemd
 #                (OMUL, sudo: opreste soc-learn* si reporneste orchestratorul), --chei (OMUL, contul
-#                elastic: invalideaza cheile soc-learning-writer, soc-alert-tags, soc-alert-close,
-#                soc-waf-writer si soc-waf-reader).
+#                elastic: invalideaza cheile soc-learning-writer, soc-alert-tags si soc-alert-close).
 #   snapshot-test  OMUL, contul elastic: ruleaza politica soc-daily o data si restaureaza
 #                verdicts-history intr-o copie temporara (stearsa la final). La cerere.
 #
@@ -82,6 +81,9 @@ REQUIRED_KEYS=(ES_API_KEY ES_READER_API_KEY ES_WRITER_API_KEY ES_CASES_WRITER_AP
 HELPER_SCRIPTS=(soc-backup-pull.sh soc-backup-restore-test.sh)
 # Unitati din deploy/ care NU se instaleaza de aici: firewall-ul are calea lui, cu plasa de siguranta.
 SKIP_UNITS=(soc-fw.service)
+# Unitati scoase din depozit: pasul systemd le opreste si le sterge daca sunt instalate, verify le
+# semnaleaza. Faza 33: livrarea WAF (soc-waf-push) a fost scoasa.
+RETIRED_UNITS=(soc-waf-push.timer soc-waf-push.service)
 
 usage() { sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//'; }
 STEP="${1:-}"
@@ -328,26 +330,6 @@ step_admin() {
       "src_ip": {"type": "ip"}, "phase": {"type": "keyword"},
       "http_status": {"type": "integer"}, "duration_ms": {"type": "integer"},
       "error": {"type": "text"}, "source": {"type": "keyword"}}}}'
-  # faza 29 (waf-generare): regulile WAF propuse de Tier 3 (un document per regula + contorul
-  # id-urilor). Scrise doar de store/writer.py, conditionat (create / if_seq_no).
-  ensure_index soc-waf-rules '{
-    "settings": {"number_of_replicas": 0},
-    "mappings": {"dynamic": false, "properties": {
-      "kind": {"type": "keyword"}, "schema_version": {"type": "integer"},
-      "proposal_id": {"type": "keyword"}, "rule_id": {"type": "integer"}, "last_id": {"type": "integer"},
-      "target": {"type": "keyword"}, "template": {"type": "keyword"}, "state": {"type": "keyword"},
-      "dedup_key": {"type": "keyword"}, "approved_by": {"type": "keyword"},
-      "created_at": {"type": "date"}, "updated_at": {"type": "date"}, "expires_at": {"type": "date"},
-      "approved_at": {"type": "date"}, "shadow_since": {"type": "date"}, "enforce_since": {"type": "date"},
-      "benign_hits_shadow": {"type": "integer"}, "attack_hits_shadow": {"type": "integer"},
-      "unknown_hits_shadow": {"type": "integer"}, "rule_sha256": {"type": "keyword"},
-      "rule_text": {"type": "text", "index": false},
-      "params": {"properties": {"src_ip": {"type": "keyword"}, "path": {"type": "keyword"},
-        "arg": {"type": "keyword"}, "user_agent_token": {"type": "keyword"}, "limit_per_min": {"type": "integer"}}},
-      "evidence": {"properties": {"verdict_ids": {"type": "keyword"}, "incident_ids": {"type": "keyword"},
-        "attack_techniques": {"type": "keyword"}, "hits_observed": {"type": "integer"}}},
-      "history": {"type": "object", "enabled": false}, "meta": {"type": "object", "enabled": false}
-    }}}'
 
   say "admin 3/4. Campurile noi din indicii existenti (doar adaugare)"
   # verdicts-history: campul `cascade` (scris doar cu T1_CASCADE != off) si bucket_id. Trebuie puse
@@ -434,13 +416,6 @@ step_admin() {
   # cand gazda e refacuta.
   ensure_key soc-benign-writer ES_BENIGN_WRITER_API_KEY \
     '{"w": {"indices": [{"names": ["benign-ground-truth"], "privileges": ["create_doc"]}]}}'
-  # faza 29 (waf-generare): Tier 3 (--waf) si label_ui (/waf). Scrie DOAR soc-waf-rules (conditionat)
-  # si adauga in soc-audit / soc-metrics; citeste dovezile, loviturile si etichetele.
-  ensure_key soc-waf-writer ES_WAF_WRITER_API_KEY '{"waf": {"indices": [
-      {"names": ["soc-waf-rules"], "privileges": ["read", "create_doc", "index", "view_index_metadata"]},
-      {"names": ["soc-audit", "soc-metrics"], "privileges": ["create_doc"]},
-      {"names": ["verdicts-history", "soc-incidents", "soc-buckets", "benign-ground-truth",
-                 ".alerts-security.alerts-*", "logs-apache.error-*"], "privileges": ["read"]}]}}'
   # Doar citirea starii clusterului si a snapshot-urilor (absence_check, readiness).
   ensure_key soc-monitor ES_MONITOR_API_KEY \
     '{"m": {"cluster": ["monitor", "monitor_snapshot", "read_slm"], "indices": []}}'
@@ -448,9 +423,8 @@ step_admin() {
   admin_reader_key
   # faza 29 (autoinchidere): cheia inchiderii automate a alertelor (optionala; nu e in REQUIRED_KEYS)
   admin_close_key
-  # faza 29 (waf-livrare): livrarea WAF (ops/waf_push.py) citeste DOAR soc-waf-rules (fara scriere).
-  ensure_key soc-waf-reader ES_WAF_READER_API_KEY '{"r": {"indices": [{"names": ["soc-waf-rules"],
-      "privileges": ["read", "view_index_metadata"]}]}}'
+  # Faza 33: indexul soc-waf-rules si cheile soc-waf-writer / soc-waf-reader (faza 29) nu se mai
+  # creeaza: SOC-ul nu mai face reguli WAF. 
 
   say "admin: verificarea cheilor (apeluri fara efect)"
   check_keys || die "o cheie nu are drepturile asteptate (vezi mai sus)"
@@ -979,12 +953,7 @@ step_config() {
   set_default SOC_BUS inprocess
   set_default CASCADE_KILL_FILE "$KILL_FILE"
   set_default SOC_MODELS_DIR "$LAB/data/models"
-  # faza 29 (waf-livrare): livrarea regulilor WAF porneste OPRITA; shadow/on le pune omul.
-  set_default WAF_PUSH off
-  case "$(get_env WAF_PUSH)" in
-    off|shadow|on) ;;
-    *) die "WAF_PUSH are o valoare necunoscuta in soc.env (permise: off, shadow, on)" ;;
-  esac
+  ! has_env WAF_PUSH || note "WAF_PUSH (faza 29) din soc.env nu mai are efect: livrarea WAF a fost scoasa in faza 33"
   # Cheia sesiunilor interfetei: fara ea, fiecare repornire a soc-label-ui delogheaza pe toata
   # lumea. Generata o singura data (lipsa sau CHANGE_ME), direct in soc.env, NEAFISATA.
   if has_env LABEL_UI_SECRET; then
@@ -1093,6 +1062,13 @@ step_systemd() {
       soc-orchestrator.service|soc-llm-tunnel.service|soc-label-ui.service) services+=("$u") ;;
     esac
   done < <(unit_files)
+  for u in "${RETIRED_UNITS[@]}"; do
+    if [ -f "$SYSTEMD_DIR/$u" ]; then
+      sudo systemctl disable --now "$u" 2>/dev/null || true
+      sudo rm -f "$SYSTEMD_DIR/$u"
+      ok "unitatea scoasa din depozit $u: oprita si stearsa (copia e in $bk)"
+    fi
+  done
   sudo systemctl daemon-reload
   ok "unitati instalate: $(unit_files | wc -l) (${#timers[@]} timere, ${#services[@]} servicii permanente)"
 
@@ -1204,16 +1180,9 @@ step_verify() {
     *)      bad "modul cascadei nu se poate citi din cod" ;;
   esac
   [ ! -e "$ABSENT_FILE" ] || note "data/targets-absent exista: backup-pull, restore-test si static se sar (gazdele-tinta lipsesc)"
-  # faza 29 (waf-livrare): modul livrarii WAF si ce ii trebuie
-  case "$(get_env WAF_PUSH 2>/dev/null || true)" in
-    ""|off) ok "livrarea WAF: off" ;;
-    shadow|on)
-      warnf "livrarea WAF: $(get_env WAF_PUSH) (pus de om)"
-      has_env ES_WAF_READER_API_KEY || bad "WAF_PUSH != off, dar ES_WAF_READER_API_KEY lipseste (pasul admin)"
-      [ "$(get_env WAF_PUSH)" != on ] || [ -f "$HOME/.ssh/soc-waf-push" ] || bad "WAF_PUSH=on, dar cheia ~/.ssh/soc-waf-push lipseste" ;;
-    *) bad "WAF_PUSH are o valoare necunoscuta" ;;
-  esac
-  [ ! -e "$LAB/data/autonomy-waf.disabled" ] || note "data/autonomy-waf.disabled exista: livrarea WAF trimite pachete GOALE"
+  for k in WAF_PUSH ES_WAF_WRITER_API_KEY ES_WAF_READER_API_KEY; do
+    ! has_env "$k" || note "$k (faza 29) e inca in soc.env, dar nu mai e folosit din faza 33: scoate-l"
+  done
 
   say "verify 3/7. Unitatile instalate = cele din depozit"
   want=$(grep '^ExecStart=' "$ROOT/deploy/soc-orchestrator.service")
@@ -1231,6 +1200,9 @@ step_verify() {
   done < <(unit_files)
   for f in "${HELPER_SCRIPTS[@]}"; do
     cmp -s "$ROOT/deploy/$f" "$BIN_DIR/$f" || bad "$BIN_DIR/$f lipseste sau difera de deploy/$f (pasul systemd)"
+  done
+  for u in "${RETIRED_UNITS[@]}"; do
+    [ ! -f "$SYSTEMD_DIR/$u" ] || bad "$u e scoasa din depozit, dar inca instalata (pasul systemd o scoate)"
   done
   [ "$fail" -gt 0 ] || ok "toate unitatile si scripturile instalate sunt identice cu depozitul"
 
@@ -1305,10 +1277,6 @@ step_rollback() {
   printf 'off' | set_env T1_CASCADE && ok "T1_CASCADE=off in soc.env (efect la urmatoarea repornire)"
   # faza 29 (autoinchidere): oprirea de urgenta a inchiderii automate (efect de la cazul urmator)
   touch "$LAB/data/autonomy-auto-close.disabled" && ok "data/autonomy-auto-close.disabled pus (inchiderea automata oprita)"
-  # faza 29 (integrare): oprirea de urgenta WAF: soc-waf-push trimite pachet GOL pe tinte (scoate toate
-  # regulile SOC, si cu WAF_PUSH=off, fara ES), iar promovarea automata in blocare se opreste.
-  touch "$LAB/data/autonomy-waf.disabled" "$LAB/data/autonomy-waf-enforce.disabled" \
-    && ok "data/autonomy-waf.disabled + autonomy-waf-enforce.disabled puse (regulile WAF SOC scoase la urmatoarea livrare)"
 
   say "rollback 2. Bucla de invatare (unitatile soc-learn*)"
   if [ "$do_systemd" = 1 ]; then
@@ -1326,10 +1294,10 @@ step_rollback() {
     note "OMUL, cu sudo: bash deploy/install.sh rollback --systemd   (opreste soc-learn*, reporneste orchestratorul)"
   fi
 
-  say "rollback 3. Cheile cascadei, inchiderii automate si WAF (soc-learning-writer, soc-alert-tags, soc-alert-close, soc-waf-writer, soc-waf-reader)"
+  say "rollback 3. Cheile cascadei si ale inchiderii automate (soc-learning-writer, soc-alert-tags, soc-alert-close)"
   if [ "$do_keys" = 1 ]; then
     adm_login
-    for name in soc-learning-writer soc-alert-tags soc-alert-close soc-waf-writer soc-waf-reader; do
+    for name in soc-learning-writer soc-alert-tags soc-alert-close; do
       # Invalidarea dupa nume e idempotenta (a doua oara: 0 chei invalidate).
       adm DELETE "$ES/_security/api_key" "{\"name\": \"$name\"}"
       [ "$ADM_CODE" = 200 ] || die "invalidarea cheii $name: HTTP $ADM_CODE"
@@ -1337,7 +1305,6 @@ step_rollback() {
       ok "cheia $name: $n invalidate"
     done
     del_env ES_LEARNING_WRITER_API_KEY; del_env KIBANA_ALERT_TAGS_API_KEY; del_env KIBANA_ALERT_CLOSE_API_KEY
-    del_env ES_WAF_WRITER_API_KEY; del_env ES_WAF_READER_API_KEY
     ok "cheile scoase din soc.env (reporneste orchestratorul si label_ui)"
   else
     note "cheile raman valabile (cascada oprita nu le foloseste). Invalidare, OMUL cu contul elastic:"

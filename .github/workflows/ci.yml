@@ -45,9 +45,9 @@ jobs:
       - name: Prompturile sunt in MANIFEST
         run: python prompts.py --check
       - name: Scripturile de instalare (sintaxa + shellcheck)
-        # Toate scripturile din deploy/ (si subdirectoarele: web-prod, benign-gen, targets/waf),
-        # dupa shebang: bash -> bash -n + shellcheck -s bash; /bin/sh (ex. tinta WAF, POSIX) ->
-        # sh -n + shellcheck -s sh (fara bash-isme).
+        # Toate scripturile din deploy/ (si subdirectoarele: web-prod, benign-gen), dupa shebang:
+        # bash -> bash -n + shellcheck -s bash; /bin/sh (POSIX) -> sh -n + shellcheck -s sh (fara
+        # bash-isme). Faza 33: singurul script /bin/sh (tinta WAF, deploy/targets/waf) a fost scos.
         run: |
           bash_files=() sh_files=()
           while IFS= read -r f; do
@@ -57,8 +57,8 @@ jobs:
             esac
           done < <(git ls-files deploy)
           echo "bash: ${#bash_files[@]} scripturi; sh: ${#sh_files[@]}"
-          [ "${#bash_files[@]}" -gt 10 ] && [ "${#sh_files[@]}" -ge 1 ]
+          [ "${#bash_files[@]}" -gt 10 ]
           for f in "${bash_files[@]}"; do bash -n "$f"; done
           for f in "${sh_files[@]}"; do sh -n "$f"; done
           shellcheck -s bash "${bash_files[@]}"
-          shellcheck -s sh "${sh_files[@]}"
+          if [ "${#sh_files[@]}" -gt 0 ]; then shellcheck -s sh "${sh_files[@]}"; fi

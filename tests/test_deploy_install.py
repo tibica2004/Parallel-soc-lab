@@ -429,7 +429,7 @@ def test_tier3_ruleaza_toti_pasii_dar_esecul_unuia_se_vede(tmp_path):
     text = (REPO_ROOT / "deploy" / "soc-tier3.service").read_text()
     assert not re.search(r"^ExecStart=-", text, re.M) and len(re.findall(r"^ExecStart=", text, re.M)) == 1
     py = "/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python tier3.py --once "
-    assert text.count(py) == 5 and text.count("python tier3.py") == 5          # fiecare pas cu shadow fortat
+    assert text.count(py) == 4 and text.count("python tier3.py") == 4          # fiecare pas cu shadow fortat
     m = re.search(r"^ExecStart=/bin/sh -c '(.*?)'$", text, re.M | re.S)
     assert m and "$$f" in m.group(1) and "$f" not in m.group(1).replace("$$f", "")
     # semantica: acelasi script, cu pasii inlocuiti de un martor care isi noteaza rularea
@@ -438,12 +438,12 @@ def test_tier3_ruleaza_toti_pasii_dar_esecul_unuia_se_vede(tmp_path):
     stub.write_text('#!/bin/sh\necho "$3" >> "$LOG"\n[ "$3" != "$FAIL" ]\n')
     stub.chmod(0o755)
     script = script.replace("/usr/bin/env SHADOW_MODE=true /home/tiberiu/lab/venv/bin/python", str(stub))
-    for fail, rc in (("", 0), ("--ciclu-reguli", 1), ("--vanatoare", 1), ("--waf", 1)):
+    for fail, rc in (("", 0), ("--ciclu-reguli", 1), ("--vanatoare", 1)):
         log = tmp_path / f"log{rc}{fail}"
         r = subprocess.run(["/bin/sh", "-c", script], env={"LOG": str(log), "FAIL": fail, "PATH": "/usr/bin:/bin"},
                            capture_output=True, text=True, timeout=30)
         assert r.returncode == rc, r.stderr
-        assert log.read_text().split() == ["--ciclu-reguli", "--ore", "--reguli", "--vanatoare", "--waf"]   # toti cinci (faza 29: --waf)
+        assert log.read_text().split() == ["--ciclu-reguli", "--ore", "--reguli", "--vanatoare"]   # toti patru (faza 33: fara --waf)
 
 
 def test_verificarea_de_sintaxa_nu_scrie_nimic_si_prinde_editarea_gresita(tmp_path):

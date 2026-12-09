@@ -16,7 +16,6 @@ OLD_SELF_IPS = ("192.168.10.138", "172.30.6.249", "127.0.0.1", "::1")
 
 SRV = {
     "schema_version": 1,
-    "targets": [{"name": "srv-web1", "ip": "192.168.10.170"}],
     "monitored": [
         {"host_name": "srv-web1", "role": "web", "ips": ["192.168.10.170", "172.30.6.249"],
          "sensors": ["defend", "auditd", "syslog", "apache", "modsecurity", "fleet_agent", "sbom"],
@@ -70,7 +69,7 @@ def test_config_din_depozit_e_legacy_web_prod(repo_cfg):
 
 def test_ops_targets_valideaza_tot_fisierul_din_depozit(repo_cfg):
     c = T.load(REPO_ROOT / "config" / "targets.yml")
-    assert c.monitored == () and c.get("srv-web1") is not None
+    assert c.monitored == ()
 
 
 def test_fisier_lipsa_e_legacy(monkeypatch, tmp_path):
@@ -143,13 +142,14 @@ def test_host_name_duplicat_respins():
         M.validate_hosts([{"host_name": "a"}, {"host_name": "a"}])
 
 
-def test_waf_target_trebuie_sa_fie_aceeasi_masina():
-    base = {"targets": [{"name": "srv-web1", "ip": "192.168.10.170"}]}
-    with pytest.raises(ValueError, match="nu e in targets"):
-        T.parse(base | {"monitored": [{"host_name": "x", "ips": ["192.168.10.170"], "waf_target": "srv-web9"}]})
-    with pytest.raises(ValueError, match="lipseste din ips"):
-        T.parse(base | {"monitored": [{"host_name": "x", "ips": ["192.168.10.99"], "waf_target": "srv-web1"}]})
-    T.parse(base | {"monitored": [{"host_name": "x", "ips": ["192.168.10.170"], "waf_target": "srv-web1"}]})
+def test_waf_target_e_doar_informativ_iar_cheile_livrarii_waf_sunt_refuzate():
+    """Faza 33: tintele WAF sunt in WAF Manager; `waf_target` ramane valid (fisierele vechi), dar cheile
+    livrarii din faza 29/30 (soc_host, never_block, own_nets, targets) nu mai au cititor: refuzate."""
+    c = T.parse({"monitored": [{"host_name": "x", "ips": ["192.168.10.99"], "waf_target": "srv-web1"}]})
+    assert c.monitored[0].waf_target == "srv-web1"
+    for old in ({"targets": []}, {"soc_host": "192.168.40.10"}, {"never_block": []}, {"own_nets": []}):
+        with pytest.raises(ValueError):
+            T.parse(old)
 
 
 def test_fisier_invalid_legacy_plus_problema_si_refuz_de_pornire(monkeypatch, tmp_path):

@@ -71,7 +71,6 @@ def test_umbra_globala_are_regula_lui_policy(monkeypatch, raw):
 
 def test_fisierul_de_oprire_cale_implicita_si_configurabila(tmp_path):
     assert A.kill_switch_path(K, {}, tmp_path) == tmp_path / "data" / "autonomy-auto-close.disabled"
-    assert A.kill_switch_path(AutonomyKind.WAF_ENFORCE, {}, tmp_path).name == "autonomy-waf-enforce.disabled"
     p = tmp_path / "x"
     assert A.kill_switch_path(K, {"AUTONOMY_AUTO_CLOSE_KILL_FILE": str(p)}, tmp_path) == p
     assert A.kill_switch_active(p) is False

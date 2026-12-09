@@ -95,16 +95,16 @@ def test_tokenurile_api_se_compara_in_timp_constant_cu_fiecare_intrare(tmp_path,
 
 def test_fluxurile_de_autentificare_nu_compara_secrete_cu_egal():
     """Garda statica: parola unica, parolele per om, CSRF si tokenurile API trec prin
-    hmac.compare_digest; nicio comparatie `==` pe secrete in label_ui / waf_ui / aprobari."""
+    hmac.compare_digest; nicio comparatie `==` pe secrete in label_ui / aprobari."""
     import inspect
     import re
-    from elasticlab.apps import label_ui_approvals, waf_ui
+    from elasticlab.apps import label_ui_approvals
     src = inspect.getsource(label_ui)
     assert src.count("hmac.compare_digest") >= 4
     assert "api_tokens.get(" not in src
     bad = re.compile(r"(password|passw|token|csrf|secret)[\w\]\)\"']*\s*[!=]=\s*|[!=]=\s*[\w.\[\"']*(password|token|csrf|secret)",
                      re.I)
-    for mod in (label_ui, waf_ui, label_ui_approvals):
+    for mod in (label_ui, label_ui_approvals):
         for i, line in enumerate(inspect.getsource(mod).splitlines(), 1):
             code = line.split("#", 1)[0]
             assert not bad.search(code), (mod.__name__, i, line)

@@ -1,5 +1,5 @@
-"""Faza 30 (operare): toate scripturile shell din deploy/ (inclusiv web-prod, benign-gen,
-targets/waf) trec verificarea de sintaxa in dialectul din shebang; shellcheck, daca e instalat
+"""Faza 30 (operare): toate scripturile shell din deploy/ (inclusiv web-prod, benign-gen)
+trec verificarea de sintaxa in dialectul din shebang; shellcheck, daca e instalat
 (in CI e: .github/workflows/ci.yml ruleaza acelasi set)."""
 import shutil
 import subprocess
@@ -29,7 +29,6 @@ def _scripts() -> dict[str, list[Path]]:
 def test_scripturile_sunt_gasite_pe_dialect():
     s = _scripts()
     rel = {str(p.relative_to(ROOT)) for p in s["sh"]}
-    assert "deploy/targets/waf/install.sh" in rel
     names = {str(p.relative_to(ROOT)) for p in s["bash"]}
     assert {"deploy/install.sh", "deploy/web-prod/soc-sbom.sh", "deploy/benign-gen/setup.sh",
             "deploy/web-prod/soc-reader/soc-reader-gate"} <= names
@@ -52,5 +51,7 @@ def test_shellcheck_daca_exista():
     if sc is None:
         pytest.skip("shellcheck nu e instalat local (ruleaza in CI)")
     for dialect, files in _scripts().items():
+        if not files:
+            continue
         r = subprocess.run([sc, "-s", dialect, *map(str, files)], capture_output=True, text=True)
         assert r.returncode == 0, r.stdout

@@ -31,8 +31,12 @@ DEFAULT_DAYS = 30
 MAX_DAYS = 3650
 # Prefixele rapoartelor scrise de tier3.main (save("<prefix>", ...)); un test le tine la zi.
 KNOWN_PREFIXES = ("incidente", "reguli", "ciclu-reguli", "vanatoare", "nday", "expunere",
-                  "invatare", "invatare-garda", "regresie-aur", "waf")
-NAME_RE = re.compile(r"^(?:" + "|".join(re.escape(p) for p in sorted(KNOWN_PREFIXES, key=len, reverse=True))
+                  "invatare", "invatare-garda", "regresie-aur")
+# Rapoarte ale pasilor scosi (faza 33: `--waf`, generarea regulilor WAF): nu se mai scriu, dar cele
+# vechi din data/tier3 se sterg in continuare la retentie.
+LEGACY_PREFIXES = ("waf",)
+NAME_RE = re.compile(r"^(?:" + "|".join(re.escape(p) for p in sorted(KNOWN_PREFIXES + LEGACY_PREFIXES,
+                                                                     key=len, reverse=True))
                      + r")-\d{4}-\d{2}-\d{2}-\d{4}\.json$")
 
 

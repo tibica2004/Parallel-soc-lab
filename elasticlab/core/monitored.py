@@ -1,7 +1,7 @@
 """Faza 30 (tinte): GAZDELE MONITORIZATE — un singur loc de adevar pentru "ce masini pazeste SOC-ul".
 
-Sursa: sectiunea `monitored:` din config/targets.yml (acelasi fisier cu tintele WAF; calea:
-WAF_TARGETS_CONFIG sau config/targets.yml). Fiecare intrare spune numele de gazda din telemetrie
+Sursa: sectiunea `monitored:` din config/targets.yml (calea: WAF_TARGETS_CONFIG, numele vechi din
+faza 29, sau config/targets.yml). Fiecare intrare spune numele de gazda din telemetrie
 (host.name), rolul (web / db / ca), IP-urile proprii (intern + flotant) si senzorii pe care ii are.
 Din ea codul ia: hostul cazurilor pe user/IP (store/cases.py), filtrele pe host.name ale sweep-urilor
 (tier2/risk.py, sweep_sbom_drift), regula EQL comportamentala de iesire (tier1/behavioral_rules.py),
@@ -76,7 +76,10 @@ class MonitoredHost(BaseModel):
     role: Role = "web"
     ips: tuple[str, ...] = Field(default=(), max_length=MAX_IPS)   # IP-urile proprii (intern, flotant)
     sensors: tuple[Sensor, ...] = ()
-    waf_target: str | None = None      # numele din `targets:` (aceeasi masina), daca are WAF
+    # Numele tintei in configul WAF Manager-ului ([[targets]] name), daca masina are WAF. Doar
+    # informativ din faza 33 (tintele WAF nu mai sunt in acest fisier); pastrat ca fisierele care il
+    # au sa ramana valide.
+    waf_target: str | None = None
     absent: bool = False               # gazda declarata absenta: verificarile ei de absenta se sar
 
     _ipv = field_validator("ips", mode="before")(lambda v: tuple(_ip(x) for x in (v or ())))

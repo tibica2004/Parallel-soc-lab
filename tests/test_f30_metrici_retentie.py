@@ -21,7 +21,8 @@ def touch(p: Path, age_days: float, text: str = "{}") -> Path:
 
 
 def test_sterge_doar_rapoartele_vechi_cunoscute(tmp_path):
-    old = [touch(tmp_path / f"{p}-2026-10-01-0300.json", 40) for p in RT.KNOWN_PREFIXES]
+    # faza 33: si rapoartele vechi ale pasului scos (`waf`, LEGACY_PREFIXES) se sterg
+    old = [touch(tmp_path / f"{p}-2026-10-01-0300.json", 40) for p in RT.KNOWN_PREFIXES + RT.LEGACY_PREFIXES]
     new = touch(tmp_path / "incidente-2026-12-03-0300.json", 1)
     states = [touch(tmp_path / n, 400) for n in ("vanatoare-stare.json", "expunere-stare.json",
                                                    "reguli-procesate.json")]

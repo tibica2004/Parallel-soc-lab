@@ -1,79 +1,27 @@
-# Faza 29 (waf-livrare): tintele pe care SOC-ul livreaza pachetele de reguli WAF (ModSecurity 2).
-# In git: orice schimbare se revizuieste ca un commit. Incarcat de elasticlab/ops/targets.py
-# (Pydantic, extra=forbid: o cheie necunoscuta sau un IP invalid opreste livrarea, nu e ignorat).
+# config/targets.yml: GAZDELE MONITORIZATE de SOC (sectiunea `monitored:`, elasticlab/core/monitored.py).
+# In git: orice schimbare se revizuieste ca un commit. Verificare: `python -m elasticlab.ops.targets`
+# (Pydantic, extra=forbid: o cheie necunoscuta sau un IP invalid e o eroare, nu se ignora).
 #
-# Livrarea (elasticlab/ops/waf_push.py, unitatea soc-waf-push.timer) trimite pachetul DOAR tintelor
-# cu `enabled: true`. O regula cu target "all" ajunge la TOATE tintele activate (difuzare); o regula
-# cu numele unei tinte ajunge doar la ea. Activarea unei tinte o face OMUL, dupa onboarding
-# (docs/pasi/pas-29-waf-livrare.md): cheia SSH, scriptul de pe tinta, regula de security group.
-#
-# never_block: surse (IP sau CIDR) pentru care regulile SOC (intervalul de id-uri rezervat) NU se
-# aplica pe tinta. Lista se transforma, LA INSTALAREA pe tinta (deploy/targets/waf/install.sh), intr-un
-# preambul ModSecurity (id 9299999, ctl:ruleRemoveById); o schimbare aici cere reinstalarea preambulului
-# pe tinte (comanda in pas-29-waf-livrare.md). soc_host e mereu inclus.
+# Faza 33: sectiunile livrarii WAF din faza 29/30 (soc_host, never_block, own_nets, targets) au fost
+# scoase odata cu soc-waf-push si soc-waf-apply. SOC-ul nu mai face si nu mai livreaza reguli WAF: emite
+# decizii `waf-decision/1` spre WAF Manager (elasticlab/ops/wafm_emit.py, docs/pasi/pas-33-emitator-waf.md).
+# Tintele WAF, never_block si retelele blocabile sunt in configul WAF Manager-ului ([[targets]], [network]).
 schema_version: 1
 
-# Gazda SOC-ului: sursa conexiunilor SSH de livrare (from= in authorized_keys pe tinta).
-# Din 2026-12-07 SOC-ul ruleaza pe Srv-AISOC (soc-net); inainte, pe es-node-1 (192.168.10.121).
-soc_host: 192.168.40.10
-
-# Comune tuturor tintelor (pe langa soc_host). Adauga aici IP-ul statiei de administrare a omului.
-never_block:
-  - 127.0.0.1
-  - ::1
-  - 192.168.10.121      # es-node-1: Elasticsearch, Kibana, Fleet Server
-
-# faza 30 (waf-retele): retelele PROPRII ale SOC-ului si ale tintelor. O retea declarata blocabila
-# (WAF_BLOCKABLE_NETS in soc.env, ex. reteaua atacatorului 10.10.0.0/24) care atinge una dintre ele,
-# soc_host sau IP-ul unei tinte e REFUZATA la incarcare. Nu intra in preambulul de pe tinte.
-# Prefixele /24 verificate in OpenStack pe 2026-12-07 (es-subnet, db-subnet, CA-subnet, soc-subnet).
-own_nets:
-  - 192.168.10.0/24     # es-net: es-node-1 .121 (Elastic), Srv-Web1 .170
-  - 192.168.20.0/24     # Srv-DB 192.168.20.108
-  - 192.168.30.0/24     # Srv-CA 192.168.30.209
-  - 192.168.40.0/24     # soc-net: Srv-AISOC .10 (SOC-ul, din 2026-12-07)
-  - 172.30.6.0/24       # IP-urile flotante OpenStack (es-node-1 .106, Srv-Web1 .249)
-
-targets:
-  # Srv-Web1: WordPress, Apache + ModSecurity (azi DetectionOnly), baza de date pe Srv-DB
-  # (192.168.20.108). IP flotant 172.30.6.249 (doar pentru acces din afara; livrarea foloseste IP-ul intern).
-  - name: srv-web1
-    ip: 192.168.10.170
-    ssh_user: soc-waf
-    waf: modsecurity2
-    enabled: false          # il pune pe true OMUL, dupa onboarding si testul capat la capat
-    never_block: []
-
-  # Exemple pentru tintele care nu sunt inca construite (IP-urile sunt substituenti; decomenteaza
-  # si pune IP-ul real dupa onboarding):
-  # - name: srv-web2
-  #   ip: 192.168.10.171
-  #   ssh_user: soc-waf
-  #   waf: modsecurity2
-  #   enabled: false
-  #   never_block: []
-  # - name: srv-web3
-  #   ip: 192.168.10.172
-  #   ssh_user: soc-waf
-  #   waf: modsecurity2
-  #   enabled: false
-  #   never_block: []
-
-# Faza 30 (tinte): GAZDELE MONITORIZATE de SOC (elasticlab/core/monitored.py). Un singur loc pentru
-# host.name-ul din telemetrie, rol (web | db | ca), IP-urile proprii (intern + flotant) si senzori.
-# De aici iau: cazurile pe user/IP (hostul monitorizat), sweep-urile de risc si SBOM, regula EQL de
-# iesire (soc-webprod-new-outbound, reimportata de om), WP_SELF_IPS, verificarile de absenta pe gazda
-# (canar / fluxuri / agent / backup / hash-uri, dupa senzori), N-day, inventarul WP, listele albe,
-# analiza statica, acoperirea, tinta soc-reader. Variabilele vechi din soc.env (MONITORED_HOST,
-# WP_SELF_IPS, CANARY_HOST, WP_HOST, NDAY_HOST, BWL_HOST, STATIC_HOST, COVERAGE_HOST, SOC_READER_TARGET),
-# daca sunt puse, au prioritate: scoate-le din soc.env cand activezi sectiunea.
+# Faza 30 (tinte): un singur loc pentru host.name-ul din telemetrie, rol (web | db | ca), IP-urile proprii
+# (intern + flotant) si senzori. De aici iau: cazurile pe user/IP (hostul monitorizat), sweep-urile de risc
+# si SBOM, regula EQL de iesire (soc-webprod-new-outbound, reimportata de om), WP_SELF_IPS, verificarile de
+# absenta pe gazda (canar / fluxuri / agent / backup / hash-uri, dupa senzori), N-day, inventarul WP,
+# listele albe, analiza statica, acoperirea, tinta soc-reader. Variabilele vechi din soc.env
+# (MONITORED_HOST, WP_SELF_IPS, CANARY_HOST, WP_HOST, NDAY_HOST, BWL_HOST, STATIC_HOST, COVERAGE_HOST,
+# SOC_READER_TARGET), daca sunt puse, au prioritate: scoate-le din soc.env cand activezi sectiunea.
 #
 # Sectiunea LIPSA sau GOALA = implicitul vechi: o singura gazda `web-prod` (192.168.10.138,
 # 172.30.6.249, toti senzorii) — exact comportamentul de dinainte de faza 30.
 # Senzori: defend, auditd, syslog, suricata, apache, modsecurity, canary, sbom, backup, soc_reader,
 # fleet_agent, honeytokens. `absent: true` = gazda lipseste: verificarile ei de absenta se sar
-# (data/targets-absent ramane comutatorul global, pentru toate). `waf_target` leaga gazda de tinta WAF
-# de mai sus (IP-ul tintei trebuie sa fie in `ips`). Verificare: `python -m elasticlab.ops.targets`.
+# (data/targets-absent ramane comutatorul global, pentru toate). `waf_target` = numele tintei in configul
+# WAF Manager-ului (doar informativ din faza 33).
 #
 # Exemplu (de activat de OM dupa onboarding-ul senzorilor; host_name = cel raportat de Elastic Agent):
 # monitored:

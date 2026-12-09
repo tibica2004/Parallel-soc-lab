@@ -1,9 +1,9 @@
 """Faza 29: contractul "autonomiei castigate" (decizia de a executa o actiune autonoma) si
 inregistrarea ei in soc-audit.
 
-Folosit de inchiderea automata a alertelor in Kibana (`auto_close`, ops/kibana_close.py) si, mai
-tarziu, de trecerea regulilor WAF in modul de blocare (`waf_enforce`). Logica e in
-core/autonomy.py (pura); aici sunt doar formele. Nu importa din restul pachetului. Toate modelele au
+Folosit de inchiderea automata a alertelor in Kibana (`auto_close`, ops/kibana_close.py). Faza 33:
+`waf_enforce` (regulile WAF ale SOC-ului) a disparut odata cu ele; trecerea unei reguli in blocare o
+face doar omul, in WAF Manager. Logica e in core/autonomy.py (pura); aici sunt doar formele. Nu importa din restul pachetului. Toate modelele au
 `extra="forbid"`; motivele sunt enumerari inchise (textul liber sta doar in `detail`, in audit).
 """
 from __future__ import annotations
@@ -34,7 +34,6 @@ def _utc(v: datetime) -> datetime:
 class AutonomyKind(str, Enum):
     """Actiunile autonome cunoscute. O actiune noua = cod revizuit (catalog inchis)."""
     AUTO_CLOSE = "auto_close"          # inchiderea alertei Kibana (workflow_status=closed)
-    WAF_ENFORCE = "waf_enforce"        # regula WAF din umbra (pass,log) in blocare (deny)
 
 
 class AutonomyMode(str, Enum):
