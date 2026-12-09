@@ -83,7 +83,7 @@ Dependente de stiut (nu incalca nimic azi, dar se strang mai tarziu):
 Subiectele magistralei: `cascada.decizie` (Tier 1 -> grupuri, post-decizie), `tier2.caz` (Tier 1 ->
 Tier 2), `tier2.rezumat` (Tier 2 -> pagina grupului), `feedback.grup`, `model.tranzitie`.
 
-## Faza 29 (autonomie, WAF, LLM fiabil, trei decizii): module noi
+## Faza 29 (autonomie, WAF, LLM fiabil, trei decizii): module noi (cele WAF scoase in faza 33)
 
 | Modul | Rol | Interfata publica |
 |---|---|---|
@@ -105,6 +105,23 @@ Tier 2), `tier2.rezumat` (Tier 2 -> pagina grupului), `feedback.grup`, `model.tr
 
 `core/llm.py` (existent) are acum lantul per rol (rezerva locala), intrerupatorul de circuit si poarta
 de concurenta. Contractele `.importlinter` raman 8, toate respectate.
+
+Faza 33: modulele WAF ale fazei 29 (`contracts.waf`, `ops.waf_conf`, `ops.waf_push`, `tier3.waf`,
+`tier3.waf_render`, `tier3.waf_autonomy`, `store.waf_rules`, `apps.waf_ui`) au fost STERSE, impreuna cu
+`AutonomyKind.waf_enforce`; `ops.targets` valideaza doar `schema_version` + `monitored:`.
+
+## Faza 33 (emitatorul spre WAF Manager): module noi
+
+| Modul | Rol | Interfata publica |
+|---|---|---|
+| `contracts.waf_decision` | formatul comun `waf-decision/1` ca granita Pydantic (extra=forbid, tiparele Manager-ului); copia schemei JSON (`waf-decision-v1.json`, sursa si sha256 in modul); importa doar `elasticlab.paths` | `WafDecision` (+ `Decision`, `Event`, ...), `ResultLabel`, `AttackType`, `canonical_ip`, `format_date`, `parse_date`, `SCHEMA_*` |
+| `ops.wafm_map` | pura: verdict + alerta -> decizie (Escalate / Drop / Investigate prin `core.feedback_stats.system_decision`; eticheta omului = job `soc-human`), faptele ECS, idempotenta | `build`, `Built`, `event_from_alert`, `system_choice`, `human_choice`, `idempotency_key` |
+| `ops.wafm_outbox` | coada durabila pe disc (pending / sent / dead / shadow, cursorul, lacatul) | `Outbox`, `Pending`, `OutboxError` |
+| `ops.wafm_client` | transportul: HTTPS cu certificat de client + cheie API din fisier; clasificarea raspunsurilor, reincercarea | `ClientConfig`, `Sender`, `classify`, `post_with_retry`, `retry_delay_s`, `read_key` |
+| `ops.wafm_emit` | rularea (`soc-wafm-emit`): citirea din ES, umbra / coada / golirea, audit + metrici; CLI | `run`, `collect`, `flush`, `verify`, `probe`, `main` (`--plan`, `--verifica`, `--proba`, `--goleste`) |
+
+Dependintele: `ops.wafm_*` -> `contracts.waf_decision`, `contracts.learning`, `core.feedback_stats`,
+`core.honeytokens`, `store.writer` (doar clientii si `index_audit`). Contractele `.importlinter` raman 8.
 
 ## Fluxul pe `SOC_PIPELINE=intake` (faza 26, un singur proces)
 

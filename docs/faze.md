@@ -265,6 +265,7 @@ nu modelul), rezerva locala optionala care nu inchide, circuit, poarta spre GPU,
 obisnuite cat modelul e cazut, si cele sase defecte din pas-28 reparate. Toate comutatoarele noi sunt
 implicit off; ExecStart-urile raman cu SHADOW_MODE=true. Detalii, lista de activare si riscuri:
 docs/pasi/pas-29.md si docs/pasi/pas-29-*.md.
+Partile (3) si (4) au fost scoase in faza 33 (inlocuite de emitatorul spre WAF Manager).
 
 Stare 2026-12-04: cod si teste pe ramura (2759 de teste trecute, 1 sarit; import-linter 8/8; prompt_set
 neschimbat 23664c93b9cd). NIMIC aplicat pe hosturi (productia ruleaza faza 28, main @ ac2ff41). Poarta
@@ -295,3 +296,18 @@ la activare). Detalii si pasii omului: docs/pasi/pas-30.md.
 In depozit: `config/targets.yml` (`soc_host` = Srv-AISOC, es-node-1 in `never_block`, soc-net in
 `own_nets`), `deploy/es-node-1/soc-fw.nft` (Srv-AISOC pe 9200 / 5601 / 8220) si documentatia.
 Detalii, adrese si revenirea: docs/pasi/pas-31-mutare-aisoc.md.
+
+## Faza 33 — emitatorul deciziilor SOC spre WAF Manager (`faza-33-emitator-waf`)
+
+Pornita din main @ 7f9adde (2026-12-09). Regulile WAF le face de acum WAF Manager-ul (depozit separat,
+Srv-Mgmt): catalog inchis, deduplicare, id-uri, doar shadow; enforce = omul, in Manager. SOC-ul doar
+spune ce a decis. (1) scoase: generarea (`tier3 --waf`, `soc-waf-rules`, pagina /waf, autonomia WAF) si
+livrarea (`soc-waf-push`, `soc-waf-apply`, `deploy/targets/`), cu testele, configul si documentatia lor
+(istoricul ramane in git); `install.sh systemd` opreste si sterge `soc-waf-push.*` de pe gazda. (2) nou:
+`soc-wafm-emit` (la minut, `WAFM_EMIT=off|shadow|on`, implicit off): verdictele si etichetele umane pe
+alerte web -> decizii `waf-decision/1` (schema copiata din waf-manager si validata in teste) -> coada
+durabila -> HTTPS cu certificat de client + cheie API; 5xx / retea reincercate, 4xx nu.
+
+Stare 2026-12-09: 2724 de teste trecute, 5 sarite (3 optionale pe `wafmgr` real; rulate local cu o copie a
+binarului si un mongo:8.0 de aruncat: trec); import-linter 8/8; prompt_set neschimbat 23664c93b9cd. NIMIC
+aplicat pe hosturi. Detalii, instalarea pe Srv-AISOC si intrebarile deschise: docs/pasi/pas-33-emitator-waf.md.

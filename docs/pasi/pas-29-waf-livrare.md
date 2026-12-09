@@ -1,5 +1,9 @@
 # Pas 29 — livrarea regulilor WAF pe tinte (waf-livrare)
 
+> **Scos in faza 33 (2026-12-09).** Codul descris aici (generarea / livrarea regulilor WAF din SOC) a fost
+> sters; regulile le face WAF Manager-ul, iar SOC-ul ii trimite decizii (`docs/pasi/pas-33-emitator-waf.md`).
+> Documentul ramane ca istoric; codul e in git (inainte de commitul 0164385).
+
 Scris 2026-12-04, ramura `faza-29-waf-livrare` (pe `faza-29-baza`). Agentul 4 din 5. Fara diacritice.
 NIMIC din acest document nu a fost rulat pe gazde: comenzile de mai jos sunt pentru OM.
 

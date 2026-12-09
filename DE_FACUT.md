@@ -1,6 +1,6 @@
 # DE_FACUT — singura lista de puncte deschise
 
-Stare la 2026-12-07 (faza 30 instalata pe Srv-AISOC). Aici ajunge tot ce nu e terminat; istoricul (ce s-a facut, cand si de ce) e in
+Stare la 2026-12-09 (faza 30 instalata pe Srv-AISOC; faza 33, emitatorul spre WAF Manager, pe ramura `faza-33-emitator-waf`, neinstalata). Aici ajunge tot ce nu e terminat; istoricul (ce s-a facut, cand si de ce) e in
 `docs/faze.md`, `docs/pasi/stare.md` si `docs/pasi/de-facut-2026-11.md` (lista veche, inghetata).
 Se bifeaza pe masura ce se termina. Regulile raman cele din `CLAUDE.md`: orice regresie la poarta =
 oprire si raport; comenzile pe hosturi le ruleaza sau le aproba omul; shadow mode ramane pornit.
@@ -26,7 +26,7 @@ Activarea fazei 29: `docs/pasi/pas-29.md`. In fiecare sectiune, punctele sunt in
       `deploy/soc-fw-apply.sh` (stergere automata dupa 10 minute daca nu confirmi).
 - [ ] **Interfata de etichetare cu o singura parola comuna** (`LABEL_UI_PASSWORD`): de trecut pe
       `LABEL_UI_USERS` (un cont per om, `python3 label_ui.py --hash-parola NUME`) si `LABEL_UI_ADMINS`.
-      Conditie si pentru `FEEDBACK_APPROVAL=on` (cel putin doi administratori) si pentru /waf.
+      Conditie si pentru `FEEDBACK_APPROVAL=on` (cel putin doi administratori).
 - [ ] **Fara TLS** pe Elasticsearch, Kibana, Fleet Server (HTTP pe 8220, agentii cu `--insecure`) si
       label-ui. Srv-CA (step-ca, 192.168.30.209) poate emite certificatele; label-ui are deja
       `LABEL_UI_HTTPS` / `LABEL_UI_FORWARDED_ALLOW_IPS` / `LABEL_UI_ORIGINS` pentru un proxy TLS.
@@ -49,7 +49,8 @@ Activarea fazei 29: `docs/pasi/pas-29.md`. In fiecare sectiune, punctele sunt in
       (600) sau se sterg. Tot atunci: stash-ul pus de `install.sh checkout` (`~/lab-backups/checkout-<data>/`).
 - [ ] Chei API duplicate active (3x soc-reader, 4x chei de scriere din 2026-10-29): de invalidat cu contul elastic.
 - [ ] Rotatia cheilor: prima pe 2027-01-06 (`SOC_KEYS_ROTATED_ON` in soc.env); din faza 29 si
-      `KIBANA_ALERT_CLOSE_API_KEY`, `ES_WAF_WRITER_API_KEY`, `ES_WAF_READER_API_KEY`, `~/.ssh/soc-waf-push`.
+      `KIBANA_ALERT_CLOSE_API_KEY`; din faza 33 si cheia API `soc` a WAF Manager-ului (`WAFM_KEY_FILE`;
+      certificatul de client `soc` se reinnoieste singur, `wafm-client-renew.timer`).
 - [ ] Copie off-host: backup-ul si snapshot-ul SLM stau pe discul lui es-node-1.
 - [ ] Copiile `.pre-*`, `~/lab-gate`, `/tmp/ab-old`; credentialul OpenStack `debian-cli` fara expirare.
 - [ ] `KIBANA_TIER3_API_KEY`: `deploy/kibana/tier3_access.py` o scrie in `env.sh`; serviciile citesc
@@ -104,11 +105,9 @@ exceptii voite (amanarea `LLM_DEFER=on` si ordinea cazurilor).
       pipeline, `decision.earned=true`, 30 de `would_close` alese la intamplare etichetate fara niciun
       atac, rollback probat o data pe o alerta de laborator, poarta trecuta -> `on`
       (`docs/pasi/pas-29-autoinchidere.md`, sectiunea 4).
-- [ ] Regulile WAF: aprobare din /waf (umbra = `pass,log`) -> `AUTONOMY_WAF_SHADOW=on` -> `WAF_PUSH=shadow`
-      -> `on` (cu SHADOW_MODE fortat: tot `pass,log`) -> motorul On pe tinta -> deny.
+- [x] ~~Regulile WAF din SOC~~: scoase in faza 33 (sectiunea 3b); regulile le face WAF Manager-ul.
 - [ ] **Decizia omului: `SHADOW_MODE=false`** in ExecStart-ul unitatilor care trebuie sa actioneze
-      (`soc-orchestrator` pentru inchidere — efect GLOBAL, `action_result` devine "executat" in audit;
-      linia `--waf` din `soc-tier3` pentru blocarea automata; `soc-waf-push` pentru deny), cu verificarile
+      (`soc-orchestrator` pentru inchidere — efect GLOBAL, `action_result` devine "executat" in audit), cu verificarile
       din `deploy/install.sh` (`want_execstart`, `step_verify`, `rollback --systemd`) schimbate in acelasi
       commit. Nefacuta: fara ea, orice `on` ramane umbra.
 - [ ] Decizia omului pe regula restantei (`BACKLOG_THRESHOLD=20`): pe 2026-12-02 a dat 214 din cele 220
@@ -116,19 +115,33 @@ exceptii voite (amanarea `LLM_DEFER=on` si ordinea cazurilor).
 - [ ] Rezerva locala optionala: `qwen3:8b` pe gazda GPU (`OLLAMA_MAX_LOADED_MODELS=2`, VRAM de verificat),
       `MODEL_FAST_FALLBACK` / `MODEL_HUNT_FALLBACK`; `FALLBACK_MAY_CLOSE` ramane off (sectiunea 2).
 
+## 3b. Faza 33: emitatorul spre WAF Manager (omul; pasii in `docs/pasi/pas-33-emitator-waf.md`)
+
+- [ ] Revizuirea si merge-ul ramurii `faza-33-emitator-waf`, apoi pe Srv-AISOC: `checkout`, `config`,
+      `systemd` (opreste si sterge `soc-waf-push.*`, aduce `soc-wafm-emit.timer`), `verify`.
+- [ ] Certificatul de client `soc` in `/etc/soc-wafm/` (agentul Srv-AISOC / waf-manager, cu
+      `wafm-client-renew.timer`) si cheia API `soc` mutata de pe Debian (`~/.config/wafm/soc.key`) pe
+      Srv-AISOC, 0600; caile in soc.env; `--verifica`, `--proba`.
+- [ ] `WAFM_EMIT=shadow` cand Elastic revine: `--plan`, auditul `would_emit` comparat cu verdictele si
+      alertele reale (mai ales faptele ModSecurity si tipurile de atac); apoi `WAFM_EMIT=on`.
+- [ ] Curatenia fazei 29 (contul elastic / sudo): cheile `soc-waf-writer` / `soc-waf-reader`
+      invalidate, indexul `soc-waf-rules` si fluxul `logs-soc.waf_apply-*` sterse (dupa o copie, daca
+      se vrea istoricul), `WAF_PUSH` / `ES_WAF_*` / `AUTONOMY_WAF_*` / `WAF_*` scoase din soc.env,
+      `~/.ssh/soc-waf-push*` sterse pe Srv-AISOC; pe tinte (daca s-a instalat ceva): contul `soc-waf`,
+      `/usr/local/sbin/soc-waf-apply`, sudoers-ul si `/etc/modsecurity/soc/`.
+- [ ] Decizii deschise: voturile omului pe GRUPURI (soc-buckets) nu pleaca inca spre Manager (doar
+      etichetele pe verdicte); `bucket_state` nu se trimite; formatele de jurnal Srv-Web2 (ModSecurity 3)
+      si Srv-Web3 (Coraza) nu sunt mapate (doar ModSecurity 2 din jurnalul de erori Apache).
+
 ## 4. Tinte (Srv-Web1 / Srv-DB / Srv-CA; web-prod, benign-gen, lab-sink sterse 2026-11-26)
 
 Tintele noi exista (2026-12-04) dar nu sunt integrate in SOC. Refacerea vechilor tinte, ca referinta:
 `docs/migrare.md`, `deploy/web-prod/README.md`, `deploy/benign-gen/setup.sh`, `docs/pasi/pas-00.md` ... `pas-13-completari.md`.
 
-- [ ] **Onboarding Srv-Web1** (192.168.10.170, flotant 172.30.6.249; `docs/pasi/pas-29-waf-livrare.md`,
-      sectiunea 5): security group (SSH doar de la Srv-AISOC 192.168.40.10 = `soc_host`), Elastic Agent 9.5.1 + Custom Logs
-      `soc.waf_apply`, tuning-ul CRS, cheia `~/.ssh/soc-waf-push`, `deploy/targets/waf/install.sh`,
-      known_hosts verificat, canarul (gol -> log -> deny), motorul On, apoi `enabled: true` in
-      `config/targets.yml`.
-- [ ] **Atacatorul pe IP**: faza 30 a adus `WAF_BLOCKABLE_NETS` (implicit gol = niciun IP privat blocat).
-      Decizia omului: `WAF_BLOCKABLE_NETS=10.10.0.0/24` in soc.env, apoi `python -m elasticlab.ops.targets
-      retele`. De verificat in OpenStack prefixele /24 presupuse pentru Srv-DB / Srv-CA din `own_nets`.
+- [ ] **Onboarding Srv-Web1** (192.168.10.170, flotant 172.30.6.249): Elastic Agent 9.5.1 cu jurnalele
+      Apache (inclusiv jurnalul de erori, de unde vin faptele ModSecurity ale alertelor `soc-modsec-anomaly`),
+      tuning-ul CRS. Regulile WAF pe tinta le duce WAF Manager-ul (convertor + agent), nu SOC-ul (faza 33).
+- [x] **Atacatorul pe IP**: din faza 33 decizia e in configul WAF Manager-ului (`[network] blockable_nets`).
 - [x] Numele / IP-urile `web-prod` din cod vin din `config/targets.yml` (faza 30: `monitored:`,
       `elasticlab/core/monitored.py`; implicit web-prod, variabilele vechi din mediu au prioritate);
       `absent: true` per gazda, `data/targets-absent` ramane global.
@@ -137,11 +150,8 @@ Tintele noi exista (2026-12-04) dar nu sunt integrate in SOC. Refacerea vechilor
       `soc-webprod-new-outbound`, apoi poarta. Raman pe web-prod: gate-ul soc-reader, backup-ul
       (`/var/backups/web-prod`), harness-ul (`WEB_PROD_HOST`, scenariile), ipoteza din `tier3/hunt.py`
       (prompt). Senzorii (Suricata, AIDE, YARA, auditd, canar, SBOM, honeytokens) de reluat pe Srv-Web1..3.
-- [x] ModSecurity 2.9.7 / CRS 3.3.5 probat in Docker pe aceleasi versiuni ca Srv-Web1
-      (`deploy/targets/waf/proba-docker.sh`, 97/97, faza 30): configtest pe toate sabloanele,
-      `ruleRemoveById`, senzorul 9299998, `CRS_SCANNER_TOKENS`, `SecDataDir`, `SecRuleUpdateActionById`,
-      ordinea includerii, revenirea la pachet invalid. Ramane pe Srv-Web1: canarul (pas-29-waf-livrare 5.8)
-      si calea SSH (`from=`, comanda fortata).
+- [x] ModSecurity 2.9.7 / CRS 3.3.5 probat in Docker (faza 30, 97/97); proba si livrarea au fost scoase in
+      faza 33 (istoricul in git si in `docs/pasi/pas-29-waf-livrare.md`).
 - [ ] Onboarding Srv-Web2 / Srv-Web3 (exemplele comentate din `config/targets.yml`); Srv-DB si Srv-CA:
       ce senzori si ce telemetrie (nu au WAF).
 - [ ] Fals pozitivele zilnice: `lsb_release` (regula Reverse shell), `soc-wp-update.py` la 02:00,
@@ -152,8 +162,13 @@ Tintele noi exista (2026-12-04) dar nu sunt integrate in SOC. Refacerea vechilor
 
 ## 5. Datorii de cod (nu blocheaza productia)
 
+- [ ] **Cazurile pierd legatura cu alertele (gasit in faza 33, NEREPARAT)**: `apps/orchestrator.py`
+      (`alert_ids` pentru `cases.upsert_from_verdict`) filtreaza `evidence_refs` cu `startswith(".alerts")`,
+      dar `_index`-ul real al alertelor e cel concret, `.internal.alerts-security.alerts-default-*`
+      (`ops/kibana_close.py` si emitatorul WAF accepta ambele prefixe). Atinge calea verdictului: de reparat
+      cu test si poarta.
 - [ ] Implicitele din cod indica inca es-node-1 (mediul / configul le suprascriu, deci productia merge):
-      `soc_host` in `elasticlab/ops/targets.py` si `--host` in `label_ui.py` (192.168.10.121), mesajul
+      `--host` in `label_ui.py` (192.168.10.121), mesajul
       `pe es-node-1` / `host='es-node-1'` din `deploy/soc-notify-failure@.service` (Discord). De schimbat
       odata cu testele lor; unitatea cere `install.sh systemd`, altfel `verify` o vede diferita.
 - [x] Eticheta Kibana separata pentru motivele `investigate`: `soc-decizie:de-investigat` (faza 30).
@@ -175,6 +190,6 @@ Tintele noi exista (2026-12-04) dar nu sunt integrate in SOC. Refacerea vechilor
       versiunea finala e monolitul modular cu magistrala in proces.
 - [x] shellcheck pe toate scripturile din `deploy/` (si subdirectoare, bash / sh dupa shebang), in CI din faza 30.
 - [ ] Discutabile, neatinse la curatenie: `honeytokens.WP_DECOY_LOGIN`, `sensor_rules.YARA_PROC` / `AIDE_PROC`,
-      `synthetic.HOSTS`, `store/waf_rules.OPEN_STATES`, `maintenance.describe`, Protocol-ul `DecisionSource`.
+      `synthetic.HOSTS`, `maintenance.describe`, Protocol-ul `DecisionSource`.
 - [ ] Venv-ul de productie la `requirements.lock` (faza 30: langgraph 1.2.14, actualizare de securitate).
 - [ ] Experimente cu alte modele (Qwen 3.5 9B, Qwen 3.6 27B, Gemma 4 12B): pe GPU exista doar qwen3:14b.

@@ -2,13 +2,14 @@
 
 Un SOC cu trei niveluri (triaj, investigatie, proactiv) construit pe Elastic Stack 9.5.1, cu un model
 local (qwen3:14b prin Ollama, DOAR local) si cod determinist in jurul lui. EXCLUSIV DEFENSIV: shadow mode
-implicit; actiunile autonome reversibile ale fazei 29 (inchiderea alertelor false in Kibana, reguli WAF
-pe tinte) au comutatoare cu implicit off si cer decizia omului pentru efect real. Proiect de licenta (CTI, AC Iasi) + stagiu. Documentatia si
+implicit; actiunea autonoma reversibila a fazei 29 (inchiderea alertelor false in Kibana) are comutator
+cu implicit off si cere decizia omului pentru efect real. Din faza 33 SOC-ul nu mai face reguli WAF: emite
+decizii `waf-decision/1` spre WAF Manager (comutator implicit off), care face doar reguli shadow. Proiect de licenta (CTI, AC Iasi) + stagiu. Documentatia si
 comentariile sunt in romana, fara diacritice.
 
-Acest fisier e punctul de intrare si descrie sistemul asa cum e ACUM (2026-12-04). Istoricul celor 29
-de faze e in `docs/faze.md` si `docs/pasi/` (ultima, autonomia castigata + WAF + LLM local fiabil:
-`docs/pasi/pas-29.md`);
+Acest fisier e punctul de intrare si descrie sistemul asa cum e ACUM (2026-12-09). Istoricul fazelor
+e in `docs/faze.md` si `docs/pasi/` (autonomia castigata + LLM local fiabil: `docs/pasi/pas-29.md`;
+ultima, emitatorul spre WAF Manager: `docs/pasi/pas-33-emitator-waf.md`);
 ce a ramas de facut e in `DE_FACUT.md`.
 
 ## Starea de azi, pe scurt
@@ -25,13 +26,16 @@ ce a ramas de facut e in `DE_FACUT.md`.
   (`~/lab/orchestrator.py` editat de mana; ultimul ciclu bun 2026-11-21 06:48); la repornire, restanta
   de 268 de alerte, iar 214 din cele 220 de verdicte `no_model` au fost alerte critice escaladate prin
   proiectare (`docs/pasi/pas-29-llm-fiabil.md`). Nu se editeaza `~/lab` de mana.
-- **Plasa de siguranta automata** sunt testele unitare (`make check`, CI; 2851 trecute, 2 sarite la faza
-  30) si proba ModSecurity in Docker (`deploy/targets/waf/proba-docker.sh`). Portile cu atacuri reale nu
-  au rulat pe codul final (nici pe faza 28, 29 sau 30): vezi "Limitari".
+- **Plasa de siguranta automata** sunt testele unitare (`make check`, CI; 2724 trecute, 5 sarite la faza
+  33). Portile cu atacuri reale nu au rulat pe codul final (nici pe faza 28, 29, 30 sau 33): vezi "Limitari".
 - **Faza 30** (curatenie si datorii, `docs/pasi/pas-30.md`): 40 de fisiere subtiri sterse, regula de
   importuri fara exceptii, gazdele monitorizate din `config/targets.yml` (`monitored:`),
   `WAF_BLOCKABLE_NETS`, lacatul GPU intre procese, eticheta `de-investigat`, retentia `data/tier3/`,
   metrica "prima privire pe caz", shellcheck pe toate scripturile, langgraph 1.2.14.
+- **Faza 33** (`docs/pasi/pas-33-emitator-waf.md`): generarea si livrarea regulilor WAF din SOC
+  (`tier3 --waf`, `soc-waf-push`, `soc-waf-apply`, `/waf`) au fost scoase; in locul lor,
+  `soc-wafm-emit` trimite deciziile SOC (Escalate / Drop / Investigate + faptele alertei) WAF
+  Manager-ului, prin HTTPS cu certificat de client si cheie API. Regulile le face Manager-ul.
 
 ## Arhitectura, intr-un ecran
 
@@ -49,11 +53,11 @@ senzori pe gazda-tinta (Defend eBPF, auditd, Suricata, Apache, momeli) -> Elasti
        scriere    verdicte, audit, urme, cazuri, grupuri: un singur modul elasticlab/store/writer.py
        autoinchidere  benign clar -> alerta closed in Kibana (AUTONOMY_AUTO_CLOSE) elasticlab/ops/kibana_close.py
   -> Tier 3 (timere): incidente, reguli EQL proprii in shadow, vanatoare ATT&CK,
-                      antrenarea pe etichete umane + controlorul modelelor,
-                      reguli WAF propuse din catalog -> soc-waf-rules        elasticlab/tier3/
-  -> soc-waf-push (5 min): pachet per tinta -> ssh soc-waf@tinta -> soc-waf-apply (ModSecurity)
-                                                                          elasticlab/ops/waf_push.py
-  -> omul: interfata de etichetare (label_ui, :8088; /approvals, /waf), dashboard-uri Kibana, Discord
+                      antrenarea pe etichete umane + controlorul modelelor    elasticlab/tier3/
+  -> soc-wafm-emit (1 min): verdicte + etichete umane + alertele web din dovezi
+                      -> decizii waf-decision/1 -> coada -> HTTPS mTLS -> WAF Manager (reguli shadow)
+                                                                          elasticlab/ops/wafm_emit.py
+  -> omul: interfata de etichetare (label_ui, :8088; /approvals), dashboard-uri Kibana, Discord
      autonomia castigata (comuna): off/shadow/on + SHADOW_MODE=false + Wilson >= 0.95 pe >= 50 etichete
                                    + fara fisier de oprire                 elasticlab/core/autonomy.py
 ```
@@ -63,15 +67,15 @@ Pachetul `elasticlab/` e un monolit modular; cine are voie sa importe pe cine e 
 
 | Strat | Rol |
 |---|---|
-| `contracts/` | granita Pydantic: verdicte, cazuri, actiuni, mesaje, autonomie, reguli WAF (enumerari inchise, `extra="forbid"`) |
+| `contracts/` | granita Pydantic: verdicte, cazuri, actiuni, mesaje, autonomie, decizia `waf-decision/1` spre WAF Manager (enumerari inchise, `extra="forbid"`) |
 | `core/` | cod determinist comun: politici, escaladare, executor dry-run, prompturi, puncte de decizie, clasificator, controlor, autonomia castigata, amanarea, lantul LLM local si lacatul GPU, gazdele monitorizate |
 | `intake/` | adaptorul de intrare: grupare, potop, clase critice |
-| `tier1/`, `tier2/`, `tier3/` | triaj + cascada; investigatie; programat (incidente, reguli, vanatoare, invatare, reguli WAF) |
-| `store/`, `bus/` | scriitorul unic si citirea ES (inclusiv `soc-waf-rules`); magistrala (in proces; RabbitMQ optional) |
-| `ops/` | sanatate si metrici: absenta/integritate, sonda LLM, rata FP, readiness, notificari, etichete Kibana; inchiderea alertelor, tintele, livrarea WAF |
+| `tier1/`, `tier2/`, `tier3/` | triaj + cascada; investigatie; programat (incidente, reguli, vanatoare, invatare) |
+| `store/`, `bus/` | scriitorul unic si citirea ES; magistrala (in proces; RabbitMQ optional) |
+| `ops/` | sanatate si metrici: absenta/integritate, sonda LLM, rata FP, readiness, notificari, etichete Kibana; inchiderea alertelor, gazdele monitorizate, emitatorul spre WAF Manager (`wafm_*`) |
 | `extras/` | N-day, analiza statica, expunere WordPress, generatorul benign |
 | `eval/` | harness, scenarii, regresie, ablatie, suita de injectie, constructia etichetelor umane |
-| `apps/` | punctele de intrare: `orchestrator`, `label_ui` (+ paginile `waf_ui`, `label_ui_approvals`), `tier3_cli` |
+| `apps/` | punctele de intrare: `orchestrator`, `label_ui` (+ paginile `label_ui_approvals`), `tier3_cli` |
 
 Cele 15 fisiere `*.py` ramase in radacina (`orchestrator.py`, `tier3.py`, `label_ui.py`, ...) sunt
 fisiere subtiri pentru scripturile pornite pe nume (ExecStart, Makefile, CI, `poarta.sh`, comenzi
@@ -91,8 +95,9 @@ Textul complet e in `CLAUDE.md`; regulile R1-R16 / G1-G9 in `docs/reguli.md`.
    niciun fisier de oprire. Implicit totul e `off`.
 5. **`ground_truth` / `label_source=human`** le scrie doar interfata de etichetare, la actiunea unui om;
    un vot `pending` / `rejected` nu conteaza, nimeni nu-si aproba propriul vot.
-6. **Ireversibilul ramane la om** (prag 101 in politici). Regulile WAF: doar din catalogul inchis de
-   sabloane, randate de cod, id-uri 9290000–9299988; niciodata text de la model.
+6. **Ireversibilul ramane la om** (prag 101 in politici). Din faza 33 SOC-ul nu scrie reguli WAF: trimite
+   decizii (enumerari + fapte validate de cod, niciodata text de la model) WAF Manager-ului, care face din
+   catalogul lui inchis doar reguli shadow; trecerea in enforce o face omul, in Manager.
 7. **Tier 2 nu primeste verdictul Tier 1**, doar fapte, dovezi si motivele escaladarii.
 8. **Esecul escaladeaza, nu inchide**: parsare esuata, model cazut, timeout -> `undetermined` + `escalate_human`
    (cu amanarea din faza 29: dupa termenul ei; criticele imediat). Modelul de rezerva nu inchide.
@@ -145,21 +150,27 @@ cd ~/lab && TARGET_HOSTS=absent bash deploy/install.sh config && bash deploy/ins
 **Faza 29 pe o gazda cu faza 28.** Aceeasi ordine: `admin` (mapping-urile noi din soc-buckets,
 soc-metrics, verdicts-history; indexul `soc-waf-rules`; cheile `KIBANA_ALERT_CLOSE_API_KEY`,
 `ES_WAF_WRITER_API_KEY`, `ES_WAF_READER_API_KEY`) -> `checkout` -> `config` (pune `WAF_PUSH=off`) ->
-`systemd` (aduce `soc-waf-push.timer`, `soc-tier3` cu pasul `--waf`, `soc-exposure` fara `-`) -> `verify`.
+`systemd` (aduce `soc-waf-push.timer`, `soc-tier3` cu pasul `--waf`, `soc-exposure` fara `-`) -> `verify`
+(partea WAF a fost scoasa in faza 33, mai jos).
 Toate comutatoarele noi raman `off`; activarea, pe rand, e lista din `docs/pasi/pas-29.md`.
+
+**Faza 33.** `checkout` -> `config` (pune `WAFM_EMIT=off`) -> `systemd` (opreste si sterge
+`soc-waf-push.*` daca exista, aduce `soc-wafm-emit.timer`, `soc-tier3` fara pasul `--waf`) -> `verify`.
+Fara pas `admin` nou. Cheia, certificatul de client si activarea: `docs/pasi/pas-33-emitator-waf.md`.
 
 **Revenire.** `bash deploy/install.sh rollback` opreste cascada fara sudo (`data/cascade-off` +
 `T1_CASCADE=off`), pune `data/autonomy-auto-close.disabled` si afiseaza comenzile pentru rest: `rollback --systemd` (opreste `soc-learn*`,
 reporneste orchestratorul), `rollback --chei` (invalideaza cheile cascadei si a inchiderii automate) si pasii de mana
 pentru codul vechi (ramura, stash-ul si unitatile de dinainte sunt in `~/lab-backups/checkout-<data>/` si
-`~/lab-backups/systemd-<data>/`). Indicii si mapping-urile adaugate raman: codul vechi le ignora. WAF-ul
-NU e acoperit de rollback: `touch ~/lab/data/autonomy-waf.disabled` (pachet gol pe toate tintele). Un
+`~/lab-backups/systemd-<data>/`). Indicii si mapping-urile adaugate raman: codul vechi le ignora. Faza 33:
+`rollback` pune si `data/wafm-emit.disabled` (nicio decizie noua spre WAF Manager); regulile deja facute
+de Manager le retrage omul, in Manager. Un
 rollback la codul de dinaintea fazei 29 dupa voturi pe trei decizii: `docs/pasi/pas-29-etichete.md`, "Riscuri".
 
 Neacoperit de script (ramane de mana): firewall-ul (`deploy/soc-fw-apply.sh`, cu stergere automata dupa
 10 minute daca nu confirmi), regulile Kibana ale omului (`deploy/kibana/honeytoken_rules.py`), accesul
 Tier 3 la Kibana (`deploy/kibana/tier3_access.py`), gazdele-tinta (`deploy/web-prod/README.md`,
-`deploy/benign-gen/setup.sh`; pentru WAF `deploy/targets/waf/install.sh`, mai jos).
+`deploy/benign-gen/setup.sh`), cheia si certificatul de client ale emitatorului WAF (`docs/pasi/pas-33-emitator-waf.md`).
 
 ## Teste si verificari
 
@@ -172,8 +183,9 @@ make audit                  # vulnerabilitati cunoscute in requirements.lock (ce
 Fara `make`: `ES_API_KEY=x venv/bin/python -m pytest -q tests`, `venv/bin/lint-imports`,
 `ES_API_KEY=x venv/bin/python prompts.py --check`. CI (`.github/workflows/ci.yml`, Python 3.12) ruleaza
 aceleasi comenzi plus `shellcheck` pe toate scripturile din `deploy/` (bash / sh dupa shebang), fara
-niciun secret. Proba WAF reala (Docker, ModSecurity 2.9.7 + CRS 3.3.5, aceleasi versiuni ca Srv-Web1):
-`PY=venv/bin/python bash deploy/targets/waf/proba-docker.sh`.
+niciun secret. Emitatorul WAF are si doua teste optionale pe WAF Manager-ul real (o COPIE a binarului):
+`WAFMGR_BIN=/tmp/x/wafmgr` (`wafmgr validate` pe deciziile emise) si, in plus, `WAFMGR_E2E=1` (`wafmgr
+serve` cu mTLS + un mongo:8.0 de aruncat in Docker): `tests/test_wafm_wafmgr.py`.
 
 **Dezvoltare.** Uneltele care nu intra in venv-ul de productie: `pip install import-linter==2.17 pip-audit`.
 Dependintele directe sunt in `requirements.txt`, inchiderea tranzitiva fixata in `requirements.lock`;
@@ -192,8 +204,8 @@ o versiune se schimba in ambele, apoi `make check` si `make audit`. Prompturile 
 | `soc-absence`, `soc-llm-probe` | la minut | absenta/integritate (si paza celorlalte unitati, vezi mai jos); sonda modelului |
 | `soc-learn-guard` | la 5 minute | garda controlorului: retrogradeaza modelele la un declansator |
 | `soc-exposure` | la 15 minute | corelatia de expunere WordPress |
-| `soc-waf-push` | la 5 minute | livrarea regulilor WAF pe tinte (`WAF_PUSH=off` implicit; `SHADOW_MODE=true` fortat = doar `pass,log`) |
-| `soc-tier3`, `soc-learn` | orar | incidente, reguli, vanatoare, reguli WAF propuse (`--waf`, SHADOW fortat); antrenare + controlor |
+| `soc-wafm-emit` | la minut | deciziile SOC spre WAF Manager (`WAFM_EMIT=off` implicit; `shadow` = doar audit `would_emit`) |
+| `soc-tier3`, `soc-learn` | orar | incidente, reguli, vanatoare; antrenare + controlor |
 | `soc-fp-rate` | la 6 ore | rata de fals pozitive per regula |
 | `soc-nday` 04:00, `soc-learn-gold` 05:30, `soc-readiness` 06:15 | zilnic | N-day; regresia pe setul de aur; readiness |
 | `soc-backup-pull` 02:15, `soc-static` dum. 05:00, `soc-backup-restore-test` lunar | cer web-prod | sarite cat timp exista `data/targets-absent` |
@@ -236,8 +248,7 @@ e ordonata de cod dupa severitate, motive critice, nivel si varsta, cu varsta si
 fiecare caz: `SOC_SLA_CRITICAL_MIN=30`, `SOC_SLA_HIGH_MIN=120`, `SOC_SLA_MEDIUM_MIN=480`,
 `SOC_SLA_LOW_MIN=1440` minute de la deschidere), `/buckets`
 grupurile cascadei (votul omului), `/pipelines` si `/p/<id>` starea modelelor, acuratetea, antrenarea la
-cerere si revenirea (administratori: `LABEL_UI_ADMINS`), `/approvals` coada de aprobare, `/waf` regulile WAF
-(mai jos). Un utilizator nou: `python3 label_ui.py --hash-parola NUME`;
+cerere si revenirea (administratori: `LABEL_UI_ADMINS`), `/approvals` coada de aprobare. Un utilizator nou: `python3 label_ui.py --hash-parola NUME`;
 un token de API: `python3 label_ui.py --token-nou NUME`. Criteriile de etichetare: `docs/standard-investigatie.md`.
 Intrarile din `LABEL_UI_USERS` au forma `nume:iteratii:sare:hash` (pbkdf2-sha256, 600 000 de iteratii); cele
 vechi, `nume:sare:hash`, raman valabile. `GET /healthz` (fara autentificare, fara date) raspunde
@@ -252,8 +263,7 @@ proxy TLS: `LABEL_UI_HTTPS=1` (cookie Secure + HSTS), `LABEL_UI_FORWARDED_ALLOW_
 touch ~/lab/data/cascade-off                 # cascada invatata -> off (verdictele: Tier 1 / Tier 2, ca inainte de ea)
 rm ~/lab/data/cascade-off                    # o reporneste in modul din soc.env
 touch ~/lab/data/autonomy-auto-close.disabled    # nicio inchidere automata in Kibana (de la cazul urmator)
-touch ~/lab/data/autonomy-waf.disabled           # pachet GOL pe toate tintele (<= 5 min), in orice mod WAF_PUSH
-touch ~/lab/data/autonomy-waf-enforce.disabled   # doar promovarea automata umbra -> blocare
+touch ~/lab/data/wafm-emit.disabled              # nicio decizie noua spre WAF Manager (coada ramane)
 python -m elasticlab.ops.kibana_close --chain C  # redeschide alertele inchise automat (si --bucket, --pipeline/--model-hash)
 python3 tier3.py --once --model-revenire PIPELINE HASH      # un pipeline inapoi la un model anterior
 python3 tier3.py --once --opreste-reguli --scrie-kibana     # dezactiveaza toate regulile create de Tier 3
@@ -274,35 +284,19 @@ din soc-buckets (`core.feedback_stats.class_precision` prin `core.autonomy.drop_
 automat: eticheta umana de atac (grup sau verdict) sau retrogradarea modelului redeschid DOAR alertele
 inchise de noi (eticheta `soc-decizie:redeschis`). Cifrele: `autoclose.*` in `soc-metrics type=cycle`.
 
-**Reguli WAF** (faza 29; `docs/pasi/pas-29-waf-generare.md`, `docs/pasi/pas-29-waf-livrare.md`).
-- *Generare*: `tier3.py --once --waf --scrie` (pasul 5 din `soc-tier3`, SHADOW fortat) propune, din
-  verdictele malicious si incidentele Tier 3, reguli din catalogul inchis (`block_src_ip` cu expirare,
-  `block_path`, `block_arg_sqli`, `block_arg_xss`, `block_user_agent`, `rate_limit_path`,
-  `protect_wp_login`; `block_path_prefix` doar manual). Valorile vin din campurile alertei, validate de
-  cod; IP-urile protejate / private si caile vitale WordPress nu se blocheaza. Ciclul de viata in
-  `soc-waf-rules`: propus -> umbra (`pass,log`) -> blocare (`deny,status:403`) -> expirat / retras.
-  Fara `ES_WAF_WRITER_API_KEY` pasul raporteaza `disabled`.
-- *Pagina `/waf`*: lista pe stari, dovezile, loviturile (din `logs-apache.error-*`), textul randat,
-  istoricul si pachetul per tinta; aproba / respinge / promoveaza / retrage doar un administrator (CSRF,
-  confirmare la promovare si retragere).
-- *Autonomie*: `AUTONOMY_WAF_SHADOW=on` = propus -> umbra automat; `AUTONOMY_WAF_ENFORCE=on` = umbra ->
-  blocare prin `core.autonomy.decide(AutonomyKind.WAF_ENFORCE)` (fereastra de umbra fara lovituri
-  benigne, >= 50 de reguli judecate de om cu limita Wilson >= 0.95, fara retrageri in 7 zile;
-  `WAF_EARNED_MIN_*` -> `AUTONOMY_WAF_ENFORCE_MIN_*`, doar mai stricte) si cere si scoaterea
-  `SHADOW_MODE=true` de pe linia `--waf`.
-- *Livrare*: `soc-waf-push` construieste per tinta activata din `config/targets.yml` pachetul regulilor
-  umbra + blocare (si "all"), verifica `rule_sha256`, il valideaza cu lista alba (`ops/waf_conf.py`),
-  il retrogradeaza la `pass,log` cat `SHADOW_MODE` != "false", ii da un serial si il trimite pe stdin
-  prin `ssh -i ~/.ssh/soc-waf-push soc-waf@<tinta>`; pe tinta comanda fortata `sudo -n
-  /usr/local/sbin/soc-waf-apply` revalideaza, scrie atomic `/etc/modsecurity/soc/soc-waf.conf`, face
-  configtest + reload (revenire la esec) si raspunde cu `WafApplyResult`. Audit `type=waf_push` (intent /
-  result) in soc-audit, rezultatele tintei in `logs-soc.waf_apply-*`. `WAF_PUSH=off|shadow|on`; o
-  verificare fara efect: `venv/bin/python -m elasticlab.ops.waf_push --plan`.
-- *Tinta*: `config/targets.yml` (nume, IP, `waf: modsecurity2`, `enabled`, `never_block`); instalarea pe
-  tinta o face omul cu `deploy/targets/waf/install.sh` (cont `soc-waf`, sudoers ingust, authorized_keys cu
-  `from=192.168.10.121`, preambulul never_block id 9299999), apoi canarul
-  (`python -m elasticlab.ops.waf_push --canar <tinta> --mod gol|log|deny`) si motorul On
-  (`soc-crs-enforce.conf`, CRS practic neblocant). Pe tinta: `/etc/soc/waf-disabled` = oprire locala.
+**Emitatorul spre WAF Manager** (faza 33, `WAFM_EMIT=off|shadow|on`, implicit off;
+`docs/pasi/pas-33-emitator-waf.md`). `soc-wafm-emit` (la minut) citeste cu `ES_READER_API_KEY` verdictele
+noi si etichetele umane noi din `verdicts-history` (cursor durabil + suprapunere de 10 minute) si
+alertele web din dovezile lor, si face pentru fiecare alerta o decizie `waf-decision/1`: Escalate / Drop /
+Investigate dupa aceeasi regula ca metricile pe trei decizii (`core.feedback_stats.system_decision`),
+increderea verdictului, grupul cascadei si faptele alertei (gazda, IP, URL, metoda, ModSecurity, tipul
+atacului), validate de cod; eticheta omului pleaca separat (job `soc-human`, incredere 1.0). Textul
+modelului nu pleaca. `shadow` = doar `would_emit` in soc-audit (`record_type=wafm`); `on` = coada
+durabila `data/wafm-outbox/` si `POST /v1/decisions` prin HTTPS cu certificat de client (`soc`) si cheie
+API (fisier 0600); 5xx / retea reincercate cu asteptare crescatoare, 4xx refuzate definitiv (jurnal +
+audit), 401 / 403 opresc trimiterea. Metrici: `soc-metrics type=wafm_emit`. Verificari fara efect:
+`python -m elasticlab.ops.wafm_emit --plan | --verifica | --proba`. Regulile (doar shadow), deduplicarea,
+id-urile, tintele si never_block sunt ale Manager-ului; trecerea in enforce o face omul, in Manager.
 
 **Modelul local: rezerva, circuit, amanare** (faza 29, `docs/pasi/pas-29-llm-fiabil.md`; DOAR local).
 Fiecare rol are un lant: principalul (`MODEL_<ROL>`) si, optional, o rezerva locala
@@ -323,11 +317,7 @@ detectiile native nu asteapta. In `soc-metrics type=cycle`: `llm_available`, `de
 | `AUTONOMY_AUTO_CLOSE` (+ `_KILL_FILE`, `_MIN_LABELS`, `_MIN_PRECISION`) | `off` | inchiderea automata; pragurile din mediu doar mai stricte (50 / 0.95) |
 | `KIBANA_ALERT_CLOSE_API_KEY`, `KIBANA_ALERT_CLOSE_REASON` | —, `automated_closure` | cheia inchiderii (o pune `admin`); motivul trimis |
 | `AUTONOMY_ROLLBACK_STATE` | `data/autonomy-rollbacks.json` | retrogradarile deja tratate |
-| `ES_WAF_WRITER_API_KEY`, `ES_WAF_READER_API_KEY` | — | generarea + /waf; livrarea (le pune `admin`) |
-| `AUTONOMY_WAF_SHADOW`, `AUTONOMY_WAF_ENFORCE` (+ `_KILL_FILE`) | `off` | propus -> umbra; umbra -> blocare |
-| `WAF_PUSH` | `off` | `shadow` = doar audit `would_push`; `on` = livreaza |
-| `WAF_KILL_FILE`, `WAF_TARGETS_CONFIG`, `WAF_PUSH_KEY`, `WAF_PUSH_STATE` | `data/autonomy-waf.disabled`, `config/targets.yml`, `~/.ssh/soc-waf-push`, `data/waf-push-state.json` | oprirea comuna, tintele, cheia SSH, serialul |
-| `WAF_EARNED_MIN_*`, `WAF_SHADOW_*`, `WAF_IP_TTL_H`, `WAF_*_LIMIT_PER_MIN`, `WAF_MAX_PROPOSALS_*`, `WAF_*_TTL_H` / `_COOLDOWN_H` | pas-29-waf-generare.md | praguri, ferestre, plafoane |
+| `WAF_TARGETS_CONFIG` | `config/targets.yml` | calea fisierului cu gazdele monitorizate (numele vine din faza 29) |
 | `MODEL_<ROL>_FALLBACK`, `LLM_BASE_URL_<ROL>_FALLBACK` | niciuna | rezerva locala per rol |
 | `FALLBACK_MAY_CLOSE` | `off` | `on` = verdictul rezervei poate inchide (dupa porti) |
 | `LLM_CB_FAILS`, `LLM_CB_OPEN_S` | 3, 120 | intrerupatorul de circuit |
@@ -340,18 +330,29 @@ detectiile native nu asteapta. In `soc-metrics type=cycle`: `llm_available`, `de
 | Variabila | Implicit | Ce face |
 |---|---|---|
 | `TIER3_RETENTION_DAYS` | 30 | retentia fisierelor din `data/tier3/`; 0 = oprit |
-| `WAF_BLOCKABLE_NETS` | gol | retele private blocabile pe IP (ex. `10.10.0.0/24`); retelele proprii sunt refuzate |
 | `LLM_GPU_SLOTS`, `LLM_GPU_LOCK` | 1, `data/llm-gpu.lock` | lacatul GPU intre procese; 0 = fara lacat |
-| `config/targets.yml`: `monitored:`, `own_nets:` | lipsa = web-prod | gazdele monitorizate (senzori, IP-uri, absenta); retelele proprii |
+| `config/targets.yml`: `monitored:` | lipsa = web-prod | gazdele monitorizate (senzori, IP-uri, absenta) |
+
+Faza 33 a scos variabilele WAF ale fazelor 29-30 (`ES_WAF_*`, `AUTONOMY_WAF_*`, `WAF_PUSH`, `WAF_KILL_FILE`,
+`WAF_PUSH_*`, `WAF_EARNED_MIN_*`, `WAF_SHADOW_*`, `WAF_*_TTL_H`, `WAF_BLOCKABLE_NETS`, ...) si sectiunile
+`soc_host` / `never_block` / `own_nets` / `targets:` din `config/targets.yml`. Variabilele noi
+(`soc.env.example`, `docs/pasi/pas-33-emitator-waf.md`):
+
+| Variabila | Implicit | Ce face |
+|---|---|---|
+| `WAFM_EMIT` | `off` | `shadow` = doar audit `would_emit`; `on` = trimite |
+| `WAFM_URL`, `WAFM_KEY_FILE`, `WAFM_CA_FILE`, `WAFM_CLIENT_CERT`, `WAFM_CLIENT_KEY` | — | adresa Manager-ului; CAILE spre cheia API, CA, certificatul de client si cheia lui |
+| `WAFM_OUTBOX`, `WAFM_KILL_FILE` | `data/wafm-outbox`, `data/wafm-emit.disabled` | coada durabila; oprirea |
+| `WAFM_HOSTS`, `WAFM_LOOKBACK_H`, `WAFM_OVERLAP_MIN`, `WAFM_MAX_*`, `WAFM_TIMEOUT_S` | toate gazdele, 24, 10, ..., 10 | filtrul de gazde, ferestrele, plafoanele |
 
 **Unde sta starea**
 
 | Unde | Ce |
 |---|---|
-| Elasticsearch | `verdicts-history`, `soc-audit`, `soc-traces`, `soc-state` (cursor), `soc-cases`, `soc-incidents`, `soc-metrics`, `soc-hunts`, `soc-buckets` (grupuri + voturi), `soc-learning-audit`, `soc-waf-rules` (faza 29), `asset-vulns`, `static-findings`, `benign-ground-truth`; snapshot zilnic SLM `soc-daily` (30 de zile, pe acelasi disc) |
+| Elasticsearch | `verdicts-history`, `soc-audit`, `soc-traces`, `soc-state` (cursor), `soc-cases`, `soc-incidents`, `soc-metrics`, `soc-hunts`, `soc-buckets` (grupuri + voturi), `soc-learning-audit`, `asset-vulns`, `static-findings`, `benign-ground-truth`; snapshot zilnic SLM `soc-daily` (30 de zile, pe acelasi disc) |
 | `~/lab/soc.env` (600) | cheile API scoped si setarile serviciilor; lista completa: `soc.env.example`. `~/lab/.env`: parolele docker-compose |
-| `~/lab/data/` | singurul loc in care scriu serviciile: `models/` (artefactele modelelor + MANIFEST + audit), `tier3/`, dedup-ul notificarilor, starea sondelor, cache-uri, `cascade-off`, `targets-absent`; faza 29: `autonomy-*.disabled`, `autonomy-rollbacks.json`, `waf-push-state.json` |
-| tintele WAF | `/etc/modsecurity/soc/soc-waf.conf` (pachetul), `/var/lib/soc-waf/state.json` (serialul), `/var/log/soc/waf-apply.ndjson` (-> `logs-soc.waf_apply-*`), `/etc/soc/waf-disabled` (oprire locala) |
+| `~/lab/data/` | singurul loc in care scriu serviciile: `models/` (artefactele modelelor + MANIFEST + audit), `tier3/`, dedup-ul notificarilor, starea sondelor, cache-uri, `cascade-off`, `targets-absent`; faza 29: `autonomy-*.disabled`, `autonomy-rollbacks.json`; faza 33: `wafm-outbox/` (coada, cursorul), `wafm-emit.disabled` |
+| in afara `~/lab` (faza 33) | cheia API a emitatorului (`WAFM_KEY_FILE`, 0600) si certificatul de client `soc` (`/etc/soc-wafm/`) |
 | `~/lab-backups/` | copiile facute de `deploy/install.sh` (soc.env, unitati, patch-ul modificarilor locale) |
 | `/var/backups/web-prod/` | ultimele copii trase de pe web-prod (cat a existat) |
 
@@ -363,9 +364,9 @@ detectiile native nu asteapta. In `soc-metrics type=cycle`: `llm_available`, `de
   `_id` determinist LENT, lacatul GPU, `monitored:` la activare. Ultima
   poarta trecuta: 2026-11-17, pe faza 22 (fast 4/4, dev recall 8/8 cu 1-2 FP, validare 8/8, injectie 4/4, suita 48/48; `results/README.md`). Schimbarile de dupa
   (lista in `DE_FACUT.md`, sectiunea 2) sunt acoperite doar de teste unitare.
-- **Fazele 29 si 30 sunt neverificate pe gazda**: proba cheii de inchidere pe Kibana 9.5.1, livrarea SSH
-  si canarul pe Srv-Web1. Regulile WAF sunt probate in Docker pe versiunile tintei (ModSecurity 2.9.7,
-  CRS 3.3.5: 97/97, inclusiv preambulul never_block), nu pe tinta. Intarirea din faza 28 (unitatile schimbate, paza
+- **Fazele 29, 30 si 33 sunt neverificate pe gazda**: proba cheii de inchidere pe Kibana 9.5.1; emitatorul
+  WAF e probat pe un Manager fals cu mTLS si pe `wafmgr` real cu un mongo de aruncat, dar nu pe Srv-AISOC
+  si nu pe verdicte / alerte reale (Elastic e oprit). Intarirea din faza 28 (unitatile schimbate, paza
   unitatilor programate, scrierea conditionata pe `soc-cases`, masuratorile noi din urme si metrici): verificata doar prin teste unitare si printr-un
   ciclu al orchestratorului rulat capat la capat pe un Elasticsearch FALS (`tests/test_capat_la_capat.py`);
   lista exacta, inclusiv defectele gasite si nereparate, in `docs/pasi/pas-28.md`.
@@ -379,9 +380,8 @@ detectiile native nu asteapta. In `soc-metrics type=cycle`: `llm_available`, `de
   refac dupa `docs/pasi/pas-01.md` si `deploy/kibana/tier3_access.py`; `install.sh verify` spune ce lipseste.
 - **Cascada invatata nu a vazut date reale** si nu poate activa niciun model fara setul de aur (cel putin
   50 + 50 etichete umane); ramane in umbra.
-- **Atacatorul din laborator (10.10.0.220) se blocheaza pe IP prin WAF doar daca omul pune**
-  `WAF_BLOCKABLE_NETS=10.10.0.0/24` (faza 30; implicit gol). Venit prin IP-ul flotant (retea proprie,
-  172.30.6.0/24) nu se poate bloca pe IP.
+- **Blocarea pe IP a atacatorului din laborator (10.10.0.220)** o decide WAF Manager-ul (`[network]
+  blockable_nets` in configul lui), nu SOC-ul.
 - **Autonomia nu are inca date**: nicio inchidere sau regula nu poate fi "castigata" fara >= 50 de
   etichete umane pe pipeline / reguli; rezerva locala (qwen3:8b) nu e masurata pe setul de aur.
 - **Un singur model principal, local, pe un GPU administrat de altcineva** (lacatul GPU din faza 30
@@ -392,7 +392,7 @@ detectiile native nu asteapta. In `soc-metrics type=cycle`: `llm_available`, `de
 
 **Domeniu.** Acopera: un host web Linux (Apache + PHP + WordPress), detectia, triajul, investigatia,
 vanatoarea programata, un plan de raspuns propus omului si doua raspunsuri reversibile, castigate si
-oprite implicit (inchiderea alertelor false, reguli WAF pe tinte). Nu acopera: executia altui raspuns
+oprite implicit (inchiderea alertelor false; deciziile spre WAF Manager, care face reguli shadow). Nu acopera: executia altui raspuns
 (izolare, procese, credentiale) si recuperarea, identitatea (AD / IdP / SSO), emailul, cloud-ul, Windows,
 mai multe hosturi monitorizate.
 
@@ -401,9 +401,9 @@ mai multe hosturi monitorizate.
 | Unde | Ce |
 |---|---|
 | `elasticlab/`, `*.py` din radacina | codul (vezi "Arhitectura") si fisierele subtiri |
-| `config/targets.yml` | tintele WAF (faza 29), gazdele monitorizate si retelele proprii (faza 30) |
+| `config/targets.yml` | gazdele monitorizate (faza 30) |
 | `config/pipelines.yml`, `prompts/`, `kb/`, `detections/`, `static/semgrep/`, `templates/` | pipeline-urile cascadei; prompturile versionate; baza de cunostinte; fisele detectiilor; regulile Semgrep; sablonul interfetei |
-| `deploy/` | `install.sh`, unitatile systemd ale SOC-ului, `kibana/`, `es-node-1/soc-fw.nft`; `targets/waf/` (scriptul si instalarea WAF pe tinte); `web-prod/` si `benign-gen/` pentru refacerea gazdelor-tinta; `poarta.sh` (portile, cand exista tinte) |
+| `deploy/` | `install.sh`, unitatile systemd ale SOC-ului, `kibana/`, `es-node-1/soc-fw.nft`; `web-prod/` si `benign-gen/` pentru refacerea gazdelor-tinta; `poarta.sh` (portile, cand exista tinte) |
 | `scenarios*.yml` | scenariile harness-ului (cer web-prod) |
 | `tests/` | teste unitare pytest |
 | `results/`, `experiments/` | rezultatele de referinta (`results/README.md`); experimente masurate |

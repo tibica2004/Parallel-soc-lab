@@ -1,5 +1,9 @@
 # Pasul 29 — generarea regulilor WAF (agentul 3, `waf-generare`)
 
+> **Scos in faza 33 (2026-12-09).** Codul descris aici (generarea / livrarea regulilor WAF din SOC) a fost
+> sters; regulile le face WAF Manager-ul, iar SOC-ul ii trimite decizii (`docs/pasi/pas-33-emitator-waf.md`).
+> Documentul ramane ca istoric; codul e in git (inainte de commitul 0164385).
+
 Ramura `faza-29-waf-generare` (din `faza-29-baza`), 2026-12-04. Partea de GENERARE a regulilor
 ModSecurity: din verdictele malicious/attack si din incidentele Tier 3, codul propune reguli din
 catalogul inchis de sabloane (`contracts/waf.py`), le randeaza determinist, le tine in indexul
