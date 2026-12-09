@@ -5,3 +5,5 @@
 pytest==9.1.1
 # TestClient-ul FastAPI din tests/test_label_ui*.py (vine oricum tranzitiv, prin openai)
 httpx==0.28.1
+# Faza 33: validarea deciziilor emise pe schema JSON waf-decision/1 (tests/test_wafm_*.py)
+jsonschema==4.26.0
