@@ -148,7 +148,14 @@ def default_metric(doc: dict) -> None:
 def default_deps(cfg: EmitConfig, env) -> Deps:
     post = None
     if cfg.mode == "on":
-        sender = C.Sender(C.ClientConfig.from_env(env))
+        cc = C.ClientConfig.from_env(env)
+        # Aceeasi verificare ca --verifica (fara retea): un fisier TLS lipsa / cu drepturi largi sau o
+        # pereche certificat-cheie gresita = configurare invalida (iesire 2), inainte de orice citire
+        # sau trimitere; altfel ar ajunge exceptie neprinsa in mijlocul golirii cozii.
+        probs = cc.problems()
+        if probs:
+            raise C.ConfigError("; ".join(probs))
+        sender = C.Sender(cc)
         post = sender.post
     import time
     return Deps(reader=_es("ES_READER_API_KEY"), post=post, audit=default_audit, metric=default_metric,

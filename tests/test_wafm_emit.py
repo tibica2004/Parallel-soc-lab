@@ -80,6 +80,31 @@ def test_on_fara_transport_configurat_iese_cu_2(tmp_path, monkeypatch):
                       "WAFM_KILL_FILE": str(tmp_path / "k")}, now=NOW) == 2
 
 
+def test_on_cu_fisiere_tls_lipsa_iese_cu_2_fara_sa_citeasca(tmp_path, monkeypatch):
+    # WAFM_EMIT=on, cheia API buna, dar certificatul de client / CA-ul lipsesc: configurare invalida
+    # (2) inainte de Elasticsearch si de coada, nu exceptie in mijlocul golirii.
+    kf = write_secret(tmp_path / "soc.key", "k" * 40 + "\n")
+    env = {"WAFM_EMIT": "on", "WAFM_OUTBOX": str(tmp_path / "o"), "WAFM_KILL_FILE": str(tmp_path / "k"),
+           "WAFM_URL": "https://wafm.example.test:8443", "WAFM_KEY_FILE": str(kf),
+           "WAFM_CA_FILE": str(tmp_path / "ca.crt"), "WAFM_CLIENT_CERT": str(tmp_path / "client.crt"),
+           "WAFM_CLIENT_KEY": str(tmp_path / "client.key")}
+    called = []
+    monkeypatch.setattr(E, "_es", lambda var: called.append(var))
+    assert E.run(env=env, now=NOW) == 2
+    assert called == [] and not (tmp_path / "o").exists()
+
+
+def test_on_cu_pki_valid_construieste_transportul(tmp_path, monkeypatch):
+    pki = make_pki(tmp_path / "pki")
+    kf = write_secret(tmp_path / "soc.key", "k" * 40 + "\n")
+    env = {"WAFM_EMIT": "on", "WAFM_URL": "https://wafm.example.test:8443", "WAFM_KEY_FILE": str(kf),
+           "WAFM_CA_FILE": str(pki["ca.crt"]), "WAFM_CLIENT_CERT": str(pki["client.crt"]),
+           "WAFM_CLIENT_KEY": str(pki["client.key"])}
+    monkeypatch.setattr(E, "_es", lambda var: None)
+    deps = E.default_deps(E.EmitConfig.from_env(env), env)
+    assert deps.post is not None and deps.reader is None
+
+
 # ------------------------------------------------------------------ umbra
 
 def test_shadow_doar_audit_o_singura_data(tmp_path):

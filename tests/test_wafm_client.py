@@ -197,3 +197,27 @@ def test_corpul_prea_mare_nu_pleaca(tmp_path):
     s = _Session(_Resp(201, {}))
     r = C.Sender(C.ClientConfig.from_env(_env(tmp_path)), session=s).post({"summary": "x" * (70 * 1024)})
     assert r.outcome is C.Outcome.DEAD and s.calls == []
+
+
+def test_fisierele_tls_necitibile_la_trimitere_sunt_trecatoare(tmp_path):
+    # requests ridica OSError (nu RequestException) cand CA-ul / certificatul de client lipsesc la
+    # incarcare (ex. in clipa reinnoirii): decizia ramane in coada, nu exceptie neprinsa.
+    exc = OSError("Could not find the TLS certificate file, invalid path: /etc/soc-wafm/client.crt")
+    snd = C.Sender(C.ClientConfig.from_env(_env(tmp_path)), session=_Session(exc=exc))
+    r = snd.post({})
+    assert r.outcome is C.Outcome.RETRY and r.detail == "fisierele TLS: OSError"
+    assert "/etc/soc-wafm" not in r.detail
+
+
+def test_proba_cu_fisiere_tls_necitibile_e_trecatoare(tmp_path):
+    class _S(_Session):
+        def get(self, url, **kw):
+            raise OSError("Could not find a suitable TLS CA certificate bundle")
+    r = C.Sender(C.ClientConfig.from_env(_env(tmp_path)), session=_S()).health()
+    assert r.outcome is C.Outcome.RETRY and r.detail.startswith("fisierele TLS")
+
+
+@pytest.mark.parametrize("val", ["nan", "inf", "-inf"])
+def test_timeout_nefinit_refuzat(tmp_path, val):
+    with pytest.raises(C.ConfigError, match="WAFM_TIMEOUT_S"):
+        C.ClientConfig.from_env(_env(tmp_path, WAFM_TIMEOUT_S=val))

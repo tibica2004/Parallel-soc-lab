@@ -24,6 +24,7 @@ Nicio exceptie si niciun mesaj nu contine cheia: ea sta doar in antetul cererii.
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import ssl
@@ -148,6 +149,8 @@ class ClientConfig:
             t = float(env.get("WAFM_TIMEOUT_S") or 10)
         except ValueError:
             raise ConfigError("WAFM_TIMEOUT_S nu e un numar") from None
+        if not math.isfinite(t):            # nan / inf ar trece de min / max (nan nu se compara)
+            raise ConfigError("WAFM_TIMEOUT_S nu e un numar finit")
         return ClientConfig(url=url, key_file=Path(env["WAFM_KEY_FILE"].strip()),
                             ca_file=Path(env["WAFM_CA_FILE"].strip()),
                             client_cert=Path(env["WAFM_CLIENT_CERT"].strip()),
@@ -215,6 +218,11 @@ class Sender:
             return Result(Outcome.RETRY, None, None, f"retea: {type(e).__name__}")
         except requests.exceptions.RequestException as e:
             return Result(Outcome.RETRY, None, None, f"cerere: {type(e).__name__}")
+        except OSError as e:                 # dupa RequestException (care e si ea OSError)
+            # Fisierele TLS (CA, certificatul / cheia de client) lipsa sau necitibile la incarcare
+            # (requests ridica OSError, nu RequestException): de ex. in clipa reinnoirii. Trecatoare;
+            # o configurare gresita permanent o opreste inainte `problems()` (wafm_emit.default_deps).
+            return Result(Outcome.RETRY, None, None, f"fisierele TLS: {type(e).__name__}")
         return classify(r.status_code, r.content or b"")
 
     def health(self) -> Result:
@@ -227,6 +235,8 @@ class Sender:
             return Result(Outcome.RETRY, None, None, f"TLS: {_tls_reason(e)}")
         except requests.exceptions.RequestException as e:
             return Result(Outcome.RETRY, None, None, f"retea: {type(e).__name__}")
+        except OSError as e:                 # dupa RequestException (care e si ea OSError)
+            return Result(Outcome.RETRY, None, None, f"fisierele TLS: {type(e).__name__}")
         ok = r.status_code == 200
         return Result(Outcome.SENT if ok else Outcome.RETRY, r.status_code, None, f"HTTP {r.status_code}")
 
