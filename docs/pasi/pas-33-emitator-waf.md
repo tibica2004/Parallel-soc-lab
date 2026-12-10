@@ -65,7 +65,7 @@ Pentru fiecare verdict, cate o decizie per **alerta web** din dovezi (o regula w
 | `decision.result_label` | sistemul: `core.feedback_stats.system_decision` (aceeasi regula ca metricile pe trei decizii): cascada doar cand a lucrat EFECTIV (`applied` -> Drop; `applied_reasons` -> motivele ei), altfel verdictul scris: suspicious / malicious -> Escalate, undetermined sau benign care escaladeaza -> Investigate, benign care se inchide -> Drop. Un `would_close` din umbra NU e o decizie. Omul: `ground_truth` (attack -> Escalate, benign -> Drop, investigate -> Investigate) |
 | `decision.job_id` | `soc-cascade`, `soc-tier1` (fast), `soc-tier2` (hunt), `soc-correlate`; omul: `soc-human` |
 | `decision.result` | `escalate` / `drop` / `investigate`; omul: `human-<decizie>` |
-| `decision.confidence_score` | `confidence / 100`; omul: 1.0 |
+| `decision.confidence_score` | `confidence / 100`; omul: 1.0 (pragul Manager-ului pentru `soc` e 0.85, sectiunea 8) |
 | `decision.event_id` | `<_id verdict>:<_id alerta>` (stabil; un `_id` ES care incepe cu `-` / `_` primeste `v` in fata, unul prea lung / ciudat un rezumat sha256) |
 | `decision.decided_at` | `@timestamp`-ul verdictului; omul: `labeled_at`. UTC, la milisecunda, deci acelasi text la orice reconstruire |
 | `decision.bucket_id`, `decision.outlier` | grupul cascadei si `cascade.outlier`, cand sunt valide |
@@ -316,6 +316,11 @@ Rulate local pe 2026-12-09 cu `target/release/wafmgr` copiat intr-un director te
    fara ce inchide). Acum accepta ambele prefixe (`case_alert_ids`); `DE_FACUT.md`, sectiunea 5.
 8. Manager-ul cazut mult (zile) inseamna un mesaj pe Discord pe ora; la 168 h deciziile expira in coada
    (auditul `expired`). Pe Manager, `Investigate` e doar pentru om (`skipped`).
+9. **Pragul de incredere al sursei `soc` pe Manager: 0.85, nu implicitul 0.90** (`[sources.soc]
+   min_confidence` in `wafmgr.toml`, pus la instalare 2026-12-10). Increderea Tier 2 e
+   `min(97, 40 + 15 * suport)` (`tier2/hunt_path.py`): cu suport 3 iese 85, deci la 0.90 un Escalate al
+   Tier 2 ar trece doar cu suport 4+ (95 / 97). 0.85 e acceptabil fiindca orice regula facuta de Manager
+   incepe in `shadow` (pass,log); trecerea in `enforce` ramane a omului. Arcanna ramane la 0.90.
 
 ## 9. Fisierele
 
