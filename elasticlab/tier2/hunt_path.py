@@ -39,6 +39,7 @@ import time
 
 from elasticlab.core import eventtime, maintenance
 from elasticlab.tier2.elastic_tools import HUNT_TOOLS, ES, _esql
+from elasticlab.tier2 import web_request
 from elasticlab.core.tracing import record_llm, set_case_scope
 from elasticlab.core.llm import resilient, parse_json_response, NO_THINK, observe_output
 from elasticlab.contracts.schemas import MITRE_RE, screen_action_target
@@ -365,6 +366,16 @@ def prefetch_context(finding: RarityFinding | Case) -> dict:
         ctx["sensitive_action"] = (child in SENSITIVE_CHILD
                                    or any(k in cmd for k in SENSITIVE_CMD)
                                    or ctx["ran_from_temp_dir"])
+        # Faza 34: cererea HTTP care a produs procesul web (doar fapte enumerate, nimic ales de
+        # atacator), cu WEB_CORRELATION_T2=on (implicit off: intrarea modelului ramane neschimbata).
+        if ctx[WEBSVC_MARK] and web_request.enabled():
+            from elasticlab.core.escalation import web_exec_floor
+            parent = facts.get("actual_parent")
+            if web_exec_floor(True, parent, via, user):
+                wr = web_request.web_request_facts(
+                    ES, web_request.trigger_doc(host, user, parent, facts.get("event_time")))
+                if wr is not None:
+                    ctx["web_request"] = wr
     # Potrivirea de vanatoare: utilizatorul vine din telemetrie (auditd/Defend),
     # ca user.name de mai sus; procesul poate lipsi din indexul Defend.
     hm = finding.hunt_match if isinstance(finding, Case) else None
