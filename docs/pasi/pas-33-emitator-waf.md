@@ -310,9 +310,10 @@ Rulate local pe 2026-12-09 cu `target/release/wafmgr` copiat intr-un director te
    la Arcanna).
 6. **Schema copiata**: o schimbare a schemei in `waf-manager` pica `test_copia_schemei_identica_cu_depozitul_managerului`
    pe masina care are ambele depozite (in CI se sare); copia se actualizeaza cu SCHEMA_SOURCE / SCHEMA_SHA256.
-7. **Gasit, NEREPARAT** (in afara emitatorului, atinge calea verdictului): `apps/orchestrator.py` filtreaza
-   `alert_ids` ale cazurilor cu `startswith(".alerts")`, dar `_index`-ul real al alertelor e
-   `.internal.alerts-security.alerts-default-*`, deci cazurile pot ramane fara alerte. In `DE_FACUT.md`, sectiunea 5.
+7. **Gasit in faza 33, reparat la revizie (2026-12-10)**: `apps/orchestrator.py` filtra `alert_ids` ale
+   cazurilor cu `startswith(".alerts")`, dar `_index`-ul real al alertelor e
+   `.internal.alerts-security.alerts-default-*`, deci cazurile ramaneau fara alerte (si inchiderea automata
+   fara ce inchide). Acum accepta ambele prefixe (`case_alert_ids`); `DE_FACUT.md`, sectiunea 5.
 8. Manager-ul cazut mult (zile) inseamna un mesaj pe Discord pe ora; la 168 h deciziile expira in coada
    (auditul `expired`). Pe Manager, `Investigate` e doar pentru om (`skipped`).
 

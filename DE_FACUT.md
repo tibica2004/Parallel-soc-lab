@@ -162,11 +162,13 @@ Tintele noi exista (2026-12-04) dar nu sunt integrate in SOC. Refacerea vechilor
 
 ## 5. Datorii de cod (nu blocheaza productia)
 
-- [ ] **Cazurile pierd legatura cu alertele (gasit in faza 33, NEREPARAT)**: `apps/orchestrator.py`
-      (`alert_ids` pentru `cases.upsert_from_verdict`) filtreaza `evidence_refs` cu `startswith(".alerts")`,
-      dar `_index`-ul real al alertelor e cel concret, `.internal.alerts-security.alerts-default-*`
-      (`ops/kibana_close.py` si emitatorul WAF accepta ambele prefixe). Atinge calea verdictului: de reparat
-      cu test si poarta.
+- [x] **Cazurile pierd legatura cu alertele (gasit in faza 33, REPARAT 2026-12-10)**: `apps/orchestrator.py`
+      (`alert_ids` pentru `cases.upsert_from_verdict`) filtra `evidence_refs` cu `startswith(".alerts")`,
+      dar `_index`-ul real al alertelor e cel concret, `.internal.alerts-security.alerts-default-*`, deci
+      cazurile ramaneau fara alerte si inchiderea automata (care ia alertele din caz) nu inchidea nimic.
+      Acum `case_alert_ids` accepta ambele prefixe (`ALERT_INDEX_PREFIXES`, aceleasi ca in
+      `ops/kibana_close.py` si `ops/wafm_map.py`); regresia in `tests/test_orchestrator_alert_ids.py`.
+      Verdictul nu se schimba (doar ce se scrie in caz); poarta pe gazda ramane cea datorata (sectiunea 2).
 - [ ] Implicitele din cod indica inca es-node-1 (mediul / configul le suprascriu, deci productia merge):
       `--host` in `label_ui.py` (192.168.10.121), mesajul
       `pe es-node-1` / `host='es-node-1'` din `deploy/soc-notify-failure@.service` (Discord). De schimbat

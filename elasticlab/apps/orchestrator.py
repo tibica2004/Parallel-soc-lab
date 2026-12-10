@@ -406,6 +406,18 @@ _ORIGIN = {"RAPID": "tier1_alert", "TIER2": "tier1_alert", "POTOP": "tier1_alert
            "VANATOARE": "tier3_hunt", "N-DAY": "tier3_hunt"}
 
 
+# Indicii alertelor de securitate in evidence_refs: aliasul si indexul CONCRET. `_index`-ul unei alerte
+# citite e `.internal.alerts-security.alerts-default-NNNNNN` (nu incepe cu ".alerts"); ca in
+# ops/kibana_close.py (ALERT_INDEX_PREFIXES) si ops/wafm_map.py (ALERTS_PREFIXES).
+ALERT_INDEX_PREFIXES = (".alerts-security.alerts-", ".internal.alerts-security.alerts-")
+
+
+def case_alert_ids(evidence_refs, limit: int) -> list[str]:
+    """Id-urile alertelor din dovezile verdictului, pentru caz (soc-cases.alert_ids, din care inchiderea
+    automata ia alertele de inchis). Pura."""
+    return [r.doc_id for r in evidence_refs if str(r.index).startswith(ALERT_INDEX_PREFIXES)][:limit]
+
+
 def _upsert_case(verdict, now, extra: dict, escalation, plan) -> None:
     global _CASES_ES, _cases_warned
     from elasticlab.store import cases
@@ -424,7 +436,7 @@ def _upsert_case(verdict, now, extra: dict, escalation, plan) -> None:
         host = cases.MONITORED_HOST
     else:
         return
-    alert_ids = [r.doc_id for r in verdict.evidence_refs if str(r.index).startswith(".alerts")][:cases.MAX_ALERTS]
+    alert_ids = case_alert_ids(verdict.evidence_refs, cases.MAX_ALERTS)
     cases.upsert_from_verdict(
         _CASES_ES, verdict, 1 if verdict.source_path == "fast" else 2, now, host=host,
         origin=_ORIGIN.get(extra.get("origin"), "tier1_alert"), rule_name=extra.get("rule_name"),
