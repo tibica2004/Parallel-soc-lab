@@ -620,7 +620,8 @@ def node_finalize(state: FastState) -> dict:
     # fapte; textul din telemetrie (oricat de convingator) nu poate cobori clasa.
     from elasticlab.core.escalation import web_exec_floor
     ex = ctx.get("execution") or {}
-    if web_exec_floor(ctx.get("ran_by_web_service_account"), ex.get("parent"), ex.get("sudo_invoked_by")) \
+    if web_exec_floor(ctx.get("ran_by_web_service_account"), ex.get("parent"), ex.get("sudo_invoked_by"),
+                      ex.get("user")) \
             and cls.value != "malicious":
         cls = Classification("malicious")
         if action in ("none", "enrich_only"):

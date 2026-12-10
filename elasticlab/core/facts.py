@@ -23,7 +23,11 @@ def guides_dir(env: Mapping[str, str]) -> _Path:
 GUIDES_DIR = guides_dir(os.environ)
 
 
-WEB_SVC_USERS = {"www-data", "apache", "nginx", "httpd"}
+# Conturile serverelor / aplicatiilor web. Pe langa www-data (Apache mod_php pe Srv-Web1, Nginx pe Srv-Web2):
+# conturile pool-urilor PHP-FPM de pe Srv-Web2 (dvwa = php-fpm8.3, drupal = php-fpm7.2), aplicatiile de pe
+# Srv-Web3 (dvna = node, vampi = python) si Caddy (caddy). Verificat pe gazde 2026-12-10 (`ps`, unitatile
+# systemd, pool.d). Contul e o conditie a podelei "serverul web a pornit un proces" (core/escalation.py).
+WEB_SVC_USERS = {"www-data", "apache", "nginx", "httpd", "caddy", "dvwa", "drupal", "dvna", "vampi"}
 TEMP_DIRS = ("/tmp/", "/dev/shm/", "/var/tmp/")
 
 # Actiuni sensibile prin CE face procesul, nu prin CINE il ruleaza. Un admin cu

@@ -65,12 +65,25 @@ def should_escalate(v: Verdict, *, floor_applied: bool,
 # malicious in suspicious/enrich_only (fara om), chiar cu telemetria delimitata. Codul decide:
 # pe web-prod (mod_php) www-data nu porneste procese legitim din serverul web; wp-cli (prin sudo)
 # si soc-wp-update (systemd, parinte python3) nu se potrivesc.
-WEB_EXEC_PARENTS = frozenset({"apache2", "php", "php8.3", "php-fpm", "php-fpm8.3", "sh", "dash", "bash"})
+# 2026-12-10: si Srv-Web2 (Nginx + PHP-FPM 8.3 / 7.2) si Srv-Web3 (Caddy).
+WEB_EXEC_PARENTS = frozenset({"apache2", "php", "php8.3", "php-fpm", "php-fpm8.3", "php-fpm7.2",
+                              "nginx", "caddy", "sh", "dash", "bash"})
+# Parintii LARGI (interpretoarele) conteaza doar pentru contul aplicatiei care chiar ruleaza prin ei
+# (Srv-Web3: vampi = /opt/vampi/venv/bin/python -> python3.12, dvna = /usr/bin/node). Altfel un
+# python3 / node pornit ca www-data (ex. scripturi de intretinere ca soc-wp-update) ar declansa podeaua.
+WEB_EXEC_PARENTS_BY_USER: dict[str, frozenset[str]] = {
+    "vampi": frozenset({"python", "python3", "python3.12"}),
+    "dvna": frozenset({"node", "nodejs"}),
+}
 
 
-def web_exec_floor(ran_by_web_service_account, parent: str | None, sudo_invoked_by: str | None) -> bool:
+def web_exec_floor(ran_by_web_service_account, parent: str | None, sudo_invoked_by: str | None,
+                   user: str | None = None) -> bool:
     """True cand faptele calculate de cod arata un proces pornit de serverul web: cont de
-    serviciu web, NU prin sudo, cu parinte serverul web sau un shell (lantul unui webshell). Pur."""
-    return bool(ran_by_web_service_account) and not sudo_invoked_by and \
-        (parent or "").rsplit("/", 1)[-1] in WEB_EXEC_PARENTS
+    serviciu web, NU prin sudo, cu parinte serverul web sau un shell (lantul unui webshell), ori
+    interpretorul aplicatiei, doar pentru contul ei (`user`, WEB_EXEC_PARENTS_BY_USER). Pur."""
+    if not ran_by_web_service_account or sudo_invoked_by:
+        return False
+    p = (parent or "").rsplit("/", 1)[-1]
+    return p in WEB_EXEC_PARENTS or (isinstance(user, str) and p in WEB_EXEC_PARENTS_BY_USER.get(user, ()))
 

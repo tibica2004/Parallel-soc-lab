@@ -243,7 +243,7 @@ def _rule(e: Env) -> str:
 def _web_exec(e: Env) -> str:
     ex = e.ctx.get("execution") or {}
     return _yn(web_exec_floor(e.ctx.get("ran_by_web_service_account"), ex.get("parent"),
-                              ex.get("sudo_invoked_by")))
+                              ex.get("sudo_invoked_by"), ex.get("user")))
 
 
 # nume -> (valori permise sau None = zona din configurare, functie)

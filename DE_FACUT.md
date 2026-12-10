@@ -65,7 +65,8 @@ Activarea fazei 29: `docs/pasi/pas-29.md`. In fiecare sectiune, punctele sunt in
       cascada (faza 24, in umbra); faza 29: trei decizii (pasii 2-3 ai cascadei, motive noi, gravitatea
       cazului), amanarea si ordinea cazurilor (severitate, apoi varsta: alt acces la locurile Tier 2),
       rezerva locala, `_id` determinist, inchiderea automata; faza 30: `_id` determinist LENT, lacatul GPU
-      intre procese, `monitored:` la activare. Nu poate rula pana nu exista o tinta integrata
+      intre procese, `monitored:` la activare; 2026-12-10: conturile si parintii web ai Srv-Web2 / Srv-Web3
+      (`WEB_SVC_USERS`, `WEB_EXEC_PARENTS`, `WEB_EXEC_PARENTS_BY_USER`). Nu poate rula pana nu exista o tinta integrata
       (sectiunea 4). De rulat de 3 ori (`deploy/poarta.sh fast dev validation injection suita`), FP raportat
       ca interval; inainte de orice `on` din sectiunea 3.
 - [ ] Setul de aur: cel putin 50 attack + 50 benign (= 50 Escalate + 50 Drop) etichetate de om, deci
@@ -154,6 +155,14 @@ Tintele noi exista (2026-12-04) dar nu sunt integrate in SOC. Refacerea vechilor
       faza 33 (istoricul in git si in `docs/pasi/pas-29-waf-livrare.md`).
 - [ ] Onboarding Srv-Web2 / Srv-Web3 (exemplele comentate din `config/targets.yml`); Srv-DB si Srv-CA:
       ce senzori si ce telemetrie (nu au WAF).
+- [x] Podeaua "serverul web a pornit un proces" pe Srv-Web2 / Srv-Web3 (2026-12-10, conturile si procesele
+      verificate pe gazde): `WEB_SVC_USERS` += caddy, dvwa, drupal, dvna, vampi; `WEB_EXEC_PARENTS` +=
+      php-fpm7.2, nginx, caddy; interpretoarele (python / python3 / python3.12, node) doar pentru contul
+      aplicatiei lor (`WEB_EXEC_PARENTS_BY_USER`: vampi, dvna), ca un python3 ca www-data sa nu declanseze.
+      Poarta datorata (sectiunea 2). Raman doar pe www-data (de extins la onboarding, in Kibana, de om):
+      regulile comportamentale c / e / f / g (`tier1/behavioral_rules.py`, `extras/build_whitelists.py`) si
+      `EXCLUDED_USERS` din `tier2/risk.py`. Fals pozitiv posibil: `mail()` din PHP (sendmail prin `sh`) pe
+      pool-urile dvwa / drupal, ca pe web-prod.
 - [ ] Fals pozitivele zilnice: `lsb_release` (regula Reverse shell), `soc-wp-update.py` la 02:00,
       sendmail in regula nativa RCE. Decizia omului, apoi harness.
 - [ ] Regulile comportamentale e/f/g in Kibana (`deploy/kibana/honeytoken_rules.py verifica`, apoi

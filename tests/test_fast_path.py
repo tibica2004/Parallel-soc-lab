@@ -80,3 +80,16 @@ def test_podea4_nu_se_aplica_prin_sudo():
     ctx = _ctx(ran_by_web_service_account=True, execution={"parent": "dash", "sudo_invoked_by": "tiberiu"})
     out = _finalize({"classification": "suspicious", "confidence": 80}, ctx)
     assert out["verdict"].classification.value == "suspicious"
+
+
+def test_podea4_web3_interpretorul_aplicatiei_doar_pentru_contul_ei():
+    # 2026-12-10: VAmPI (cont vampi, parinte python3.12) pe Srv-Web3 -> podeaua; acelasi parinte ca
+    # www-data (scripturi de intretinere) -> nu.
+    ctx = _ctx(ran_by_web_service_account=True,
+               execution={"user": "vampi", "parent": "python3.12", "sudo_invoked_by": None})
+    out = _finalize({"classification": "suspicious", "confidence": 80, "proposed_action": "enrich_only"}, ctx)
+    assert out["verdict"].classification.value == "malicious" and out["floor_applied"] is True
+    ctx = _ctx(ran_by_web_service_account=True,
+               execution={"user": "www-data", "parent": "python3", "sudo_invoked_by": None})
+    out = _finalize({"classification": "suspicious", "confidence": 80}, ctx)
+    assert out["verdict"].classification.value == "suspicious"

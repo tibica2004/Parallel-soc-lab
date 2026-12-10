@@ -831,7 +831,8 @@ def node_finalize(state: HuntState) -> dict:
     # indiferent ce au conchis investigatorii (textul plantat in comanda i-a putut influenta).
     from elasticlab.core.escalation import web_exec_floor
     _parent = _subject(subject)[1] or (_ctx.get("execution") or {}).get("parent")
-    if web_exec_floor(_ctx.get("ran_by_web_service_account"), _parent, _ctx.get("via_sudo_by")) \
+    if web_exec_floor(_ctx.get("ran_by_web_service_account"), _parent, _ctx.get("via_sudo_by"),
+                      (_ctx.get("execution") or {}).get("ran_as_user")) \
             and p.get("classification") != "malicious":
         p = dict(p)
         p["classification"] = "malicious"
