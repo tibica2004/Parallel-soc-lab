@@ -163,10 +163,11 @@ fiecare rulare (proces nou la fiecare minut), deci reinnoirea nu cere nicio repo
 
 ```
 ls -la /etc/soc-wafm
-openssl verify -CAfile /etc/soc-wafm/ca.crt -purpose sslclient /etc/soc-wafm/client.crt
+openssl verify -CAfile /etc/soc-wafm/ca.crt -untrusted /etc/soc-wafm/client.crt -purpose sslclient /etc/soc-wafm/client.crt
 ```
 
-Asteptat: cele trei fisiere cu drepturile de mai sus; `/etc/soc-wafm/client.crt: OK`.
+Asteptat: cele trei fisiere cu drepturile de mai sus; `/etc/soc-wafm/client.crt: OK`. (`client.crt` are
+doua certificate, al clientului si intermediarul step-ca; fara `-untrusted` verificarea pica cu `error 20`.)
 
 **4b. Numele Manager-ului.** Certificatul serverului e pentru `wafm.licenta.dev`; pe Srv-AISOC trebuie sa
 se rezolve (DNS-ul laboratorului, Srv-DNS) la 192.168.50.10:
