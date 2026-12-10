@@ -58,6 +58,12 @@ Activarea fazei 29: `docs/pasi/pas-29.md`. In fiecare sectiune, punctele sunt in
 
 ## 2. Validare (porti, setul de aur, etichete)
 
+- [ ] **Faza 34 (corelarea Defend <-> cererea HTTP), dupa Elastic**: campurile din
+      `docs/pasi/pas-34-corelare-defend-http.md` sectiunea 2 in pipeline-uri; `read` pe `logs-*` pentru
+      `ES_READER_API_KEY` si `ES_API_KEY`; `soc-web-exec-correlated` -> `Rce` in WAF Manager
+      (`src/catalog.rs::rule_name_kind`); proba cu `wafm_emit --plan` dupa un atac prin VPN; ferestrele
+      (15 s / 5 s) masurate pe atacuri reale.
+
 - [ ] **Poarta pe codul final (DATORATA, si pentru faza 29).** Ultima poarta trecuta e din 2026-11-17,
       pe faza 22 (commit 80a867c). De atunci au intrat, FARA poarta, schimbari care ating verdictul:
       `action_target` invalid -> `None` + escaladare; pragurile `isolate_host` / `rotate_credentials` la
@@ -66,7 +72,8 @@ Activarea fazei 29: `docs/pasi/pas-29.md`. In fiecare sectiune, punctele sunt in
       cazului), amanarea si ordinea cazurilor (severitate, apoi varsta: alt acces la locurile Tier 2),
       rezerva locala, `_id` determinist, inchiderea automata; faza 30: `_id` determinist LENT, lacatul GPU
       intre procese, `monitored:` la activare; 2026-12-10: conturile si parintii web ai Srv-Web2 / Srv-Web3
-      (`WEB_SVC_USERS`, `WEB_EXEC_PARENTS`, `WEB_EXEC_PARENTS_BY_USER`). Nu poate rula pana nu exista o tinta integrata
+      (`WEB_SVC_USERS`, `WEB_EXEC_PARENTS`, `WEB_EXEC_PARENTS_BY_USER`); faza 34: `web_request` in contextul
+      Tier 2 (doar cu `WEB_CORRELATION_T2=on`, implicit off). Nu poate rula pana nu exista o tinta integrata
       (sectiunea 4). De rulat de 3 ori (`deploy/poarta.sh fast dev validation injection suita`), FP raportat
       ca interval; inainte de orice `on` din sectiunea 3.
 - [ ] Setul de aur: cel putin 50 attack + 50 benign (= 50 Escalate + 50 Drop) etichetate de om, deci

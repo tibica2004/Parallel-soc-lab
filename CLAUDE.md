@@ -8,6 +8,7 @@ Documente de citit la inceputul unei faze noi:
 - docs/pasi/pas-31-mutare-aisoc.md — mutarea SOC-ului de pe es-node-1 pe Srv-AISOC (2026-12-07): ce s-a mutat, adresele, revenirea.
 - docs/pasi/pas-30.md — faza 30 (curatenie si datorii de cod: fisierele subtiri, tintele din config, WAF_BLOCKABLE_NETS + proba ModSecurity in Docker, lacatul GPU, metrici): ce s-a facut si ce are de facut omul.
 - docs/pasi/pas-33-emitator-waf.md — faza 33: livrarea regulilor WAF din SOC (tier3 --waf, soc-waf-push, soc-waf-apply, /waf) SCOASA; in locul ei emitatorul soc-wafm-emit trimite deciziile SOC in formatul comun `waf-decision/1` WAF Manager-ului (HTTPS cu certificat de client + cheie API); instalarea pe Srv-AISOC.
+- docs/pasi/pas-34-corelare-defend-http.md — faza 34: corelarea alertelor Elastic Defend (proces / fisier pornit de serverul web) cu cererea HTTP care le-a produs (core/web_correlation.py, config/web-correlation.yml); emitatorul trimite decizia cu IP-ul atacatorului (regula `soc-web-exec-correlated`, `attack.type=rce`), ambiguu -> Investigate; Tier 2 primeste doar faptele enumerate (WEB_CORRELATION_T2, implicit off).
 - docs/arhitectura.md — diagrama fluxului de verdict (Mermaid); docs/arhitectura-monolit-modular.md — modulele si regulile de import.
 - Istoricul complet al proiectarii (conversatia claude.ai, 09.09–09.10.2026, secrete redactate) e in ~/claude/blue-team-conversatie.md, IN AFARA repo-ului. Nu il copia in repo; cauta in el cu grep doar cand ai nevoie de motivul unei decizii.
 
