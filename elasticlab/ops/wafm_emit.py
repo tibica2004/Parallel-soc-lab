@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Callable
 
 from elasticlab.contracts import waf_decision as WD
+from elasticlab.core import web_correlation as WC
 from elasticlab.ops import wafm_client as C
 from elasticlab.ops import wafm_map as M
 from elasticlab.ops.wafm_outbox import Outbox, OutboxError
@@ -92,6 +93,11 @@ class EmitConfig:
     max_send: int
     max_events: int
     hosts: frozenset[str] = frozenset()
+    # Faza 34: corelarea proceselor / fisierelor web cu cererea HTTP (WAFM_CORRELATE=on|off, implicit on;
+    # configurarea in config/web-correlation.yml sau WEB_CORRELATION_CONFIG).
+    correlate: bool = True
+    corr: WC.Config = WC.DEFAULT_CONFIG
+    max_correlations: int = 200
 
     @staticmethod
     def from_env(env) -> "EmitConfig":
@@ -102,7 +108,21 @@ class EmitConfig:
         bad = [h for h in hosts if not WD.hostname_ok(h)]
         if bad:
             raise ValueError("WAFM_HOSTS contine nume de gazda invalide")
+        corr_mode = (env.get("WAFM_CORRELATE") or "on").strip().lower() or "on"
+        if corr_mode not in ("on", "off"):
+            raise ValueError(f"WAFM_CORRELATE={corr_mode!r} necunoscut (permise: on, off)")
+        corr_path = Path(env.get("WEB_CORRELATION_CONFIG") or REPO_ROOT / "config" / "web-correlation.yml")
+        if env.get("WEB_CORRELATION_CONFIG") and not corr_path.exists():
+            raise ValueError("WEB_CORRELATION_CONFIG indica un fisier care nu exista")
+        try:
+            corr = WC.load_config(corr_path)
+        except (WC.ConfigError, OSError) as e:
+            raise ValueError(f"configurarea corelarii web: {e}") from None
+        except Exception as e:  # noqa: BLE001 - YAML stricat
+            raise ValueError(f"configurarea corelarii web: {type(e).__name__}") from None
         return EmitConfig(
+            correlate=corr_mode == "on", corr=corr,
+            max_correlations=_int(env, "WAFM_MAX_CORRELATIONS_PER_RUN", 200, 1, 5000),
             mode=mode,
             outbox=Path(env.get("WAFM_OUTBOX") or REPO_ROOT / "data" / "wafm-outbox"),
             kill_file=Path(env.get("WAFM_KILL_FILE") or REPO_ROOT / "data" / "wafm-emit.disabled"),
@@ -225,6 +245,32 @@ def _alert_ids(vdocs: list[tuple[str, dict]]) -> list[str]:
     return ids
 
 
+def correlations(es, cfg: EmitConfig, alerts: dict[str, tuple[str | None, dict]]) -> dict[str, WC.Correlation]:
+    """Faza 34: pentru alertele de proces / fisier web din dovezi (nu cele web), cererea HTTP corelata.
+    O cautare per declansator (term pe gazda + range pe timp, indexul din configurare), cel mult
+    `max_correlations` pe rulare (restul raman fara decizie in rularea asta; suprapunerea le reia).
+    Exceptiile ES urca la apelant (ca la verdicte: rularea se vede esuata, cursorul nu avanseaza)."""
+    out: dict[str, WC.Correlation] = {}
+    if not cfg.correlate:
+        return out
+    cc = cfg.corr
+    for aid, (_, alert) in alerts.items():
+        if M.is_web_alert(alert):
+            continue
+        tr = WC.trigger_from_alert(alert, cc)
+        if tr is None:
+            continue
+        if len(out) >= cfg.max_correlations:
+            log.warning("plafonul de corelari pe rulare (%d) atins", cfg.max_correlations)
+            break
+        r = es.search(index=cc.index, size=cc.max_docs, query=WC.http_query(tr, cc),
+                      sort=[{cc.fields.timestamp: {"order": "asc"}}])
+        hits = r["hits"]["hits"]
+        docs = [(h.get("_id"), h.get("_source") or {}) for h in hits]
+        out[aid] = WC.correlate(tr, docs, cc, truncated=len(hits) >= cc.max_docs)
+    return out
+
+
 def collect(es, cfg: EmitConfig, cursor: dict[str, datetime], now: datetime
             ) -> tuple[list[M.Built], dict[str, datetime]]:
     """Deciziile noi (verdicte + etichete umane) si cursorul nou. Exceptiile ES urca la apelant."""
@@ -238,9 +284,10 @@ def collect(es, cfg: EmitConfig, cursor: dict[str, datetime], now: datetime
         since = max(since, floor)
         vdocs = _search_verdicts(es, {"filter": flt}, fld, since, now, cfg.max_verdicts)
         alerts = _fetch_alerts(es, _alert_ids(vdocs)) if vdocs else {}
+        corrs = correlations(es, cfg, alerts) if alerts else {}
         for vid, v in vdocs:
             built += M.build(v, vid, alerts, kind=kind, now=now, max_events=cfg.max_events,
-                             hosts=cfg.hosts or None)
+                             hosts=cfg.hosts or None, correlations=corrs, corr_cfg=cfg.corr)
         seen = [d for d in (WD.parse_date(v.get(fld)) for _, v in vdocs) if d is not None]
         if seen:
             new_cursor[kind] = max(max(seen), start) if start else max(seen)

@@ -41,6 +41,7 @@ from pydantic import ValidationError
 from elasticlab.contracts import waf_decision as W
 from elasticlab.contracts.learning import to_decision
 from elasticlab.core import honeytokens
+from elasticlab.core import web_correlation as WC
 from elasticlab.core.feedback_stats import system_decision
 
 MAX_AGE = timedelta(hours=168)          # [policy] max_age_h al Manager-ului
@@ -300,6 +301,75 @@ def event_from_alert(alert: dict, *, alert_id: str, alert_index: str | None,
     return ev, None
 
 
+# ------------------------------------------------------------------ faza 34: proces web corelat cu cererea HTTP
+
+# Numele regulii trimis Manager-ului pentru un proces / fisier web corelat cu cererea care l-a produs.
+# Manager-ul trebuie sa-l recunoasca in catalog (src/catalog.rs::rule_name_kind -> Rce), altfel decizia
+# Escalate e `skipped` ("fara fapte de atac recunoscute") daca cererea nu are si id-uri CRS 932-934.
+CORRELATED_RULE = "soc-web-exec-correlated"
+TRIGGER_TECHNIQUE = {WC.EXEC: "T1059.004", WC.FILE_WRITE: "T1505.003"}
+CORR_REFUSALS = {WC.NONE: "proces web fara cerere HTTP plauzibila in fereastra",
+                 WC.NO_LOGS: "proces web, dar fara loguri HTTP ale gazdei in fereastra"}
+
+
+def event_from_correlation(alert: dict, corr: WC.Correlation, *, alert_id: str, alert_index: str | None,
+                           engine: str | None, techniques: list[str] | None = None
+                           ) -> tuple[dict | None, str | None]:
+    """Evenimentul unei alerte de proces / fisier web, cu faptele cererii HTTP corelate (faza 34).
+
+    UNIQUE: IP-ul atacatorului (+ cererea, daca e sigura: cale, interogare, metoda, cod, UA, regulile WAF
+    lovite fara blocare). AMBIGUOUS: doar gazda, alerta, regula si tipul (fara IP, fara cerere: nu stim
+    cine a fost). Campurile trec prin aceleasi forme ca la alertele web; ce nu trece se omite."""
+    tr = corr.trigger
+    host = tr.host
+    if not W.hostname_ok(host):
+        return None, "host.name lipsa sau invalid"
+    ev: dict = {"@timestamp": W.format_date(tr.at), "host": {"name": host}, "rule": {"name": CORRELATED_RULE}}
+    if W.ident_ok(alert_id):
+        a: dict = {"id": alert_id}
+        idx = (alert_index or "").lower()
+        if W.INDEX_RE.fullmatch(idx):
+            a["index"] = idx
+        ev["alert"] = a
+    techs: list[str] = []
+    for t in [*(techniques or []), "T1190", TRIGGER_TECHNIQUE[tr.kind]]:
+        if isinstance(t, str) and W.TECHNIQUE_RE.fullmatch(t) and t not in techs:
+            techs.append(t)
+    ev["threat"] = {"technique": {"id": techs[:W.MAX_TECHNIQUES]}}
+    if corr.status == WC.UNIQUE:
+        ip = W.canonical_ip(corr.source_ip) if corr.source_ip else None
+        if ip:
+            ev["source"] = {"ip": ip}
+        r = corr.request
+        if r is not None:
+            url: dict = {}
+            if r.domain and W.hostname_ok(r.domain):
+                url["domain"] = r.domain
+            if r.path is not None and W.text_ok(r.path, 2048):
+                url["path"] = r.path
+            if r.query is not None and W.text_ok(r.query, 4096):
+                url["query"] = r.query
+            if url:
+                ev["url"] = url
+            http: dict = {}
+            if r.method and W.METHOD_RE.fullmatch(r.method):
+                http["request"] = {"method": r.method}
+            if r.status is not None:
+                http["response"] = {"status_code": r.status}
+            if http:
+                ev["http"] = http
+            if r.user_agent is not None and W.text_ok(r.user_agent, 1024):
+                ev["user_agent"] = {"original": r.user_agent}
+            waf: dict = {"blocked": False}
+            if engine in {e.value for e in W.WafEngine}:
+                waf["engine"] = engine
+            if r.rule_ids:
+                waf["rule_ids"] = list(r.rule_ids[:W.MAX_WAF_RULE_IDS])
+            ev["waf"] = waf
+    ev["attack"] = {"type": W.AttackType.RCE.value}
+    return ev, None
+
+
 # ------------------------------------------------------------------ verdict -> decizie
 
 def verdict_event_prefix(verdict_id: str) -> str:
@@ -354,6 +424,12 @@ def idempotency_key(d: W.WafDecision) -> str:
     return hashlib.sha256("\x00".join((x.source, x.job_id, x.event_id, x.decided_at)).encode()).hexdigest()
 
 
+def _corr_summary(kind: str, dec: str, corr: WC.Correlation) -> str:
+    who = "eticheta umana" if kind == "human" else "verdict"
+    return (f"SOC: {who}, proces web ({corr.trigger.kind}) corelat cu cererea HTTP: {corr.status}, "
+            f"{corr.candidates} cereri plauzibile, {corr.distinct_ips} IP-uri -> {dec}")
+
+
 @dataclass(frozen=True)
 class Built:
     """O decizie construita (decision + key) sau un refuz (reason), pentru un verdict si o alerta."""
@@ -377,11 +453,16 @@ def _summary(kind: str, dec: str, vdoc: dict) -> str:
 
 def build(vdoc: dict, verdict_id: str, alerts: dict[str, tuple[str | None, dict]], *, kind: str,
           now: datetime, max_events: int = MAX_EVENTS_PER_VERDICT,
-          hosts: frozenset[str] | None = None) -> list[Built]:
+          hosts: frozenset[str] | None = None,
+          correlations: dict[str, WC.Correlation] | None = None,
+          corr_cfg: WC.Config | None = None) -> list[Built]:
     """Deciziile unui verdict: cate una per alerta web din dovezi (cel mult `max_events`).
     `alerts` = id alerta -> (indexul concret, documentul) pentru alertele citite din ES.
     `kind` = "system" (verdictul) sau "human" (eticheta omului). `hosts` (optional, WAFM_HOSTS) =
-    doar aceste host.name. Fara alerta web: lista goala (verdictul nu priveste WAF-ul)."""
+    doar aceste host.name. Fara alerta web: lista goala (verdictul nu priveste WAF-ul).
+    Faza 34: `correlations` = id alerta de proces / fisier web -> corelarea cu cererea HTTP (calculata de
+    apelant cu core/web_correlation.py). O astfel de alerta da o decizie: UNIQUE cu decizia verdictului,
+    AMBIGUOUS cu Escalate coborat la Investigate (nu stim cine a fost), NONE / NO_LOGS niciuna (motiv)."""
     def no(reason: str, alert_id: str | None = None) -> list[Built]:
         return [Built(verdict_id, alert_id, kind, reason=reason)]
 
@@ -422,12 +503,26 @@ def build(vdoc: dict, verdict_id: str, alerts: dict[str, tuple[str | None, dict]
             continue
         seen.add(aid)
         index, alert = alerts[aid]
+        corr = None
         if not is_web_alert(alert):
-            continue
+            corr = (correlations or {}).get(aid)
+            if corr is None:
+                continue
         if len([b for b in out if b.decision is not None]) >= max_events:
             break
-        ev, why = event_from_alert(alert, alert_id=aid, alert_index=index or r.get("index"),
-                                   techniques=techniques)
+        label, res = dec, result
+        if corr is not None:
+            if corr.status in CORR_REFUSALS:
+                out.append(Built(verdict_id, aid, kind, reason=CORR_REFUSALS[corr.status]))
+                continue
+            if corr.status == WC.AMBIGUOUS and dec == "escalate":
+                label, res = "investigate", f"{result}-ambiguous"
+            hc = (corr_cfg or WC.DEFAULT_CONFIG).hosts.get(corr.trigger.host)
+            ev, why = event_from_correlation(alert, corr, alert_id=aid, alert_index=index or r.get("index"),
+                                             engine=hc.engine if hc else None, techniques=techniques)
+        else:
+            ev, why = event_from_alert(alert, alert_id=aid, alert_index=index or r.get("index"),
+                                       techniques=techniques)
         if ev is None:
             out.append(Built(verdict_id, aid, kind, reason=why))
             continue
@@ -438,14 +533,15 @@ def build(vdoc: dict, verdict_id: str, alerts: dict[str, tuple[str | None, dict]
         if evt is not None and at + MAX_SKEW < evt:
             out.append(Built(verdict_id, aid, kind, reason="decizia e inaintea evenimentului"))
             continue
-        d: dict = {"job_id": job, "event_id": event_id_for(verdict_id, aid), "result": result,
-                   "result_label": LABELS[dec].value, "confidence_score": conf, "decided_at": decided_at}
+        d: dict = {"job_id": job, "event_id": event_id_for(verdict_id, aid), "result": res,
+                   "result_label": LABELS[label].value, "confidence_score": conf, "decided_at": decided_at}
         if W.ident_ok(bucket):
             d["bucket_id"] = bucket
         if kind == "system" and isinstance(cascade.get("outlier"), bool):
             d["outlier"] = cascade["outlier"]
         try:
-            wd = W.WafDecision.model_validate({"decision": d, "event": ev, "summary": _summary(kind, dec, vdoc)})
+            summ = _summary(kind, label, vdoc) if corr is None else _corr_summary(kind, label, corr)
+            wd = W.WafDecision.model_validate({"decision": d, "event": ev, "summary": summ})
         except ValidationError as e:
             # Nu ar trebui sa se intample (campurile au trecut deja formele); fara valori in motiv.
             locs = sorted({".".join(str(p) for p in err["loc"]) for err in e.errors()})[:5]
