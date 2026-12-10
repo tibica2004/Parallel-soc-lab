@@ -1,0 +1,56 @@
+# Faza 34: corelarea Elastic Defend <-> cererea HTTP (elasticlab/core/web_correlation.py).
+# Citit de emitatorul spre WAF Manager (ops/wafm_emit.py) si de Tier 2 (tier2/web_request.py).
+# Calea se schimba cu WEB_CORRELATION_CONFIG. Lipsa fisierului = aceleasi valori, din cod (DEFAULT_CONFIG).
+#
+# hosts: host.name (asa cum il raporteaza Elastic Agent, litere mici) -> motorul WAF si aplicatiile.
+#   apps.user    = contul care ruleaza aplicatia (Defend: user.name al procesului);
+#   apps.domains = vhost-urile aplicatiei (url.domain in logurile HTTP);
+#   apps.roots   = radacinile de cod (un fisier de cod scris aici de un cont web = declansator file_write).
+# Contul serverului (www-data sub Nginx pe srv-web2, caddy pe srv-web3) nu e trecut: serveste toate domeniile.
+# Verificat pe gazde 2026-12-10 (sites-enabled, pool.d, unitatile systemd).
+hosts:
+  srv-web1:
+    engine: modsecurity2
+    apps:
+      - {user: www-data, domains: [licenta.dev], roots: [/var/www/wordpress]}
+  srv-web2:
+    engine: modsecurity3
+    apps:
+      - {user: dvwa, domains: [dvwa.licenta.dev], roots: [/var/www/dvwa]}
+      - {user: drupal, domains: [drupal.licenta.dev], roots: [/var/www/drupal]}
+  srv-web3:
+    engine: coraza
+    apps:
+      - {user: dvna, domains: [dvna.licenta.dev], roots: [/opt/dvna]}
+      - {user: vampi, domains: [vampi.licenta.dev], roots: [/opt/vampi]}
+
+# Indexul (sau tiparul) documentelor HTTP: auditul WAF + logurile de acces (Fleet, pipeline-urile din
+# lab-ops/elastic). Cheia ES_READER_API_KEY trebuie sa-l poata citi.
+index: "logs-*"
+
+# Fereastra in jurul momentului procesului: [t - before_s - skew_s, t + after_s + skew_s].
+window: {before_s: 15, after_s: 5, skew_s: 2}
+# Diferenta minima de scor pentru o cerere "dominanta" fata de cea mai buna cerere de la alt IP.
+margin: 3
+# Mai multe documente in fereastra decat atat = cautare trunchiata = ambiguous (nu ghicim).
+max_docs: 500
+
+# Numele campurilor (ECS). Schimba-le doar daca pipeline-urile le pun altundeva. Listele: primul prezent.
+fields:
+  timestamp: "@timestamp"
+  start: event.start
+  end: event.end
+  duration: event.duration
+  host: host.name
+  domain: [url.domain, destination.domain]
+  path: url.path
+  query: url.query
+  original: url.original
+  method: http.request.method
+  status: http.response.status_code
+  source_ip: [source.ip, client.ip]
+  user_agent: user_agent.original
+  mime: [http.request.mime_type, http.request.headers.content-type]
+  rule_ids: waf.rule_ids
+  blocked: waf.blocked
+  dataset: event.dataset
